@@ -1,0 +1,355 @@
+\documentclass[aspectratio=169, 10pt]{beamer}
+
+% ============================================
+% CLEAN MINIMAL THEME
+% ============================================
+\usetheme{default}
+\useinnertheme{default}
+\useoutertheme{default}
+\usefonttheme{professionalfonts}
+
+% Remove all navigation and decorations
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{headline}{}
+\setbeamertemplate{footline}{}
+\beamertemplatenavigationsymbolsempty
+
+% Packages
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+% ============================================
+% COLOR PALETTE
+% ============================================
+\definecolor{njitRed}{HTML}{D32F2F}
+\definecolor{darkBg}{HTML}{1A1A2E}
+\definecolor{brightAccent}{HTML}{E94560}
+\definecolor{textLight}{HTML}{EAEAEA}
+\definecolor{textMuted}{HTML}{A0A0A0}
+\definecolor{successGreen}{HTML}{00C853}
+
+% ============================================
+% APPLY COLORS
+% ============================================
+\setbeamercolor{background canvas}{bg=darkBg}
+\setbeamercolor{normal text}{fg=textLight}
+\setbeamercolor{frametitle}{fg=textLight}
+\setbeamercolor{title}{fg=textLight}
+\setbeamercolor{item}{fg=brightAccent}
+\setbeamercolor{block title}{fg=darkBg, bg=brightAccent}
+\setbeamercolor{block body}{fg=textLight, bg=darkBg}
+\setbeamercolor{block title alerted}{fg=darkBg, bg=successGreen}
+\setbeamercolor{block body alerted}{fg=textLight, bg=darkBg}
+
+% Bullets
+\setbeamertemplate{itemize item}{\color{brightAccent}\textbullet}
+\setbeamertemplate{itemize subitem}{\color{njitRed}$\circ$}
+
+% ============================================
+% METADATA
+% ============================================
+\title{Radiology Vision-Language Model}
+\subtitle{Automated Report Generation \& Disease Classification}
+\author{GEN-63 RAD | Sai Ram Charan B | NJIT}
+\date{December 2025}
+
+\begin{document}
+
+% ====================
+% SLIDE 1: TITLE
+% ====================
+\begin{frame}[plain]
+    \vspace{2cm}
+    \begin{center}
+        {\color{njitRed}\rule{8cm}{3pt}}\\[0.6cm]
+        {\Huge\bfseries\color{textLight}\inserttitle}\\[0.4cm]
+        {\large\color{brightAccent}\insertsubtitle}\\[0.8cm]
+        {\color{njitRed}\rule{8cm}{1pt}}\\[0.6cm]
+        {\normalsize\color{textMuted}\insertauthor}\\[0.2cm]
+        {\small\color{textMuted}\insertdate}
+    \end{center}
+\end{frame}
+
+% ====================
+% SLIDE 2: PROBLEM
+% ====================
+\begin{frame}
+    \frametitle{Introduction \& Problem Statement}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{\color{brightAccent}The Challenge}
+            \begin{itemize}
+                \item<1-> Radiologists face overwhelming workloads
+                \item<2-> Manual reporting is time-consuming
+                \item<3-> Fatigue leads to diagnostic errors
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \onslide<4->{
+            \textbf{\color{successGreen}Our Solution: RadiologyVLM}
+            \begin{itemize}
+                \item Automate clinical report generation
+                \item Multi-Task VLM approach
+                \item Assists with preliminary diagnostics
+            \end{itemize}
+            }
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ====================
+% SLIDE 3: OBJECTIVES
+% ====================
+\begin{frame}
+    \frametitle{Project Objectives \& Innovations}
+    \textbf{\color{brightAccent}Key Objectives}
+    \begin{enumerate}
+        \item<1-> \textbf{Automated Reporting} -- Generate Findings \& Impression
+        \item<2-> \textbf{Disease Detection} -- Classify 14 pathologies
+        \item<3-> \textbf{Instruction Following} -- Support varied prompts
+    \end{enumerate}
+    
+    \vspace{0.5cm}
+    
+    \onslide<4->{
+    \textbf{\color{successGreen}Major Innovations}
+    \begin{itemize}
+        \item \textbf{Multi-Task Learning:} End-to-end report + classification
+        \item \textbf{Instruction Tuning:} Inspired by LLaVA-Rad
+        \item \textbf{LoRA Adaptation:} Efficient fine-tuning
+    \end{itemize}
+    }
+\end{frame}
+
+% ====================
+% SLIDE 4: ARCHITECTURE
+% ====================
+\begin{frame}
+    \frametitle{System Architecture}
+    \begin{columns}[T]
+        \begin{column}{0.5\textwidth}
+            \textbf{\color{brightAccent}Vision Encoder}
+            \begin{itemize}
+                \item SigLIP: \texttt{google/siglip-base-patch16-224}
+                \item Extracts 768D visual features
+            \end{itemize}
+            
+            \vspace{0.3cm}
+            \textbf{\color{brightAccent}Language Model}
+            \begin{itemize}
+                \item \textbf{BioGPT-Large} (Microsoft)
+                \item Specialized Biomedical LLM
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.5\textwidth}
+            \textbf{\color{njitRed}Projector Layer}
+            \begin{itemize}
+                \item \textbf{2-Layer MLP} with GELU
+                \item Better Vision-Language Alignment
+            \end{itemize}
+            
+            \vspace{0.3cm}
+            \textbf{\color{njitRed}Classification Head}
+            \begin{itemize}
+                \item Global Avg Pooling + Linear
+                \item Predicts 14 CheXpert labels
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ====================
+% SLIDE 5: IMPLEMENTATION
+% ====================
+\begin{frame}[fragile]
+    \frametitle{Implementation Details}
+    \textbf{\color{brightAccent}Code Structure} (\texttt{src/model.py})
+    \begin{itemize}
+        \item Class: \texttt{RadiologyVLM} $\rightarrow$ \texttt{PreTrainedModel}
+        \item \textbf{LoRA Config:} rank=16, alpha=32, target=\texttt{["q\_proj", "v\_proj"]}
+    \end{itemize}
+    
+    \vspace{0.3cm}
+    
+    \begin{alertblock}{Why LoRA?}
+        Reduces trainable parameters by 99\%+, enabling training on consumer GPUs.
+    \end{alertblock}
+\end{frame}
+
+% ====================
+% SLIDE 6: MULTI-TASK
+% ====================
+\begin{frame}
+    \frametitle{Multi-Task Learning Strategy}
+    \textbf{\color{brightAccent}Combined Loss Function:}
+    
+    \vspace{0.3cm}
+    \begin{equation*}
+        \mathcal{L}_{\text{Total}} = 0.7\mathcal{L}_{\text{LM}} + 0.2\mathcal{L}_{\text{Class}} + 0.1\mathcal{L}_{\text{Cont}}
+    \end{equation*}
+    
+    \vspace{0.3cm}
+    
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{$\mathcal{L}_{\text{LM}}$} -- Causal Modeling
+            \begin{itemize}
+                \item Next-token prediction
+                \item Ensures clinical fluency
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \textbf{$\mathcal{L}_{\text{Cont}}$} -- Contrastive
+            \begin{itemize}
+                \item Aligns Image/Text embeddings
+                \item Reduces Hallucination
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ====================
+% SLIDE 7: DATASET
+% ====================
+\begin{frame}
+    \frametitle{Dataset \& Preprocessing}
+    \textbf{\color{brightAccent}CheXpert Plus Dataset}
+    \begin{itemize}
+        \item \textbf{Initial Pool:} 59,469 samples (Frontal and Findings)
+        \item \textbf{Training Subset:} 7,500 samples (Curated)
+        \item \textbf{Validation:} 16 samples (strict filtering)
+    \end{itemize}
+    
+    \vspace{0.3cm}
+    
+    \textbf{\color{successGreen}Preprocessing Pipeline}
+    \begin{enumerate}
+        \item \textbf{Filter:} Keep samples with full reports
+        \item \textbf{Sanitize:} Convert $-1$ labels to $0$
+        \item \textbf{Resize:} $224 \times 224$ for SigLIP
+        \item \textbf{Augment:} Randomized instruction prompts
+    \end{enumerate}
+\end{frame}
+
+% ====================
+% SLIDE 8: TRAINING
+% ====================
+\begin{frame}
+    \frametitle{Training Configuration}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{\color{brightAccent}Hyperparameters}
+            \begin{table}
+                \small
+                \begin{tabular}{ll}
+                    \toprule
+                    \textbf{Parameter} & \textbf{Value} \\
+                    \midrule
+                    Optimizer & AdamW \\
+                    Learning Rate & 2e-4 \\
+                    Batch Size & 16 \\
+                    Epochs & 5 \\
+                    Precision & BF16 Mixed \\
+                    \bottomrule
+                \end{tabular}
+            \end{table}
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \textbf{\color{successGreen}Environment}
+            \begin{itemize}
+                \item Google Colab (T4 / A100)
+                \item Cloud TPU compatible
+                \item GCS for data streaming
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ====================
+% SLIDE 9: EVALUATION
+% ====================
+\begin{frame}
+    \frametitle{Evaluation Methodology}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{\color{brightAccent}Text Generation}
+            \begin{itemize}
+                \item \textbf{BLEU-1/4:} N-gram overlap
+                \item \textbf{ROUGE-L:} Structure
+                \item \textbf{METEOR:} Semantics
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \textbf{\color{njitRed}Clinical Accuracy}
+            \begin{itemize}
+                \item \textbf{AUC-ROC:} Discrimination
+                \item \textbf{F1-Score:} Balance
+            \end{itemize}
+        \end{column}
+    \end{columns}
+    
+    \vspace{0.5cm}
+    \centering
+    \textit{\color{textMuted}Target: AUC $>$ 0.8, ROUGE-L $>$ 0.35}
+\end{frame}
+
+% ====================
+% SLIDE 10: CONCLUSION
+% ====================
+\begin{frame}
+    \frametitle{Results \& Future Work}
+    \textbf{\color{brightAccent}Key Results}
+    \begin{itemize}
+        \item<1-> Outperforms attention-only baselines (R2Gen)
+        \item<1-> Adds explicit classification head vs. LLaVA-Rad
+    \end{itemize}
+    
+    \vspace{0.3cm}
+    
+    \onslide<2->{
+    \textbf{\color{successGreen}Future Directions}
+    \begin{itemize}
+        \item \textbf{RadGraph:} Knowledge graph integration
+        \item \textbf{Contrastive Learning:} Better alignment
+        \item \textbf{Edge Deployment:} 4-bit quantization
+    \end{itemize}
+    }
+\end{frame}
+
+% ====================
+% SLIDE 11: THANK YOU
+% ====================
+\begin{frame}[plain]
+    \begin{center}
+        \vspace{3cm}
+        
+        % Thank you message
+        \onslide<1->{
+        {\Huge\bfseries\color{textLight}Thank You!}
+        }
+        
+        \vspace{0.6cm}
+        
+        \onslide<2->{
+        {\color{njitRed}\rule{6cm}{2pt}}
+        }
+        
+        \vspace{0.6cm}
+        
+        \onslide<3->{
+        {\Large\color{brightAccent}Questions \& Discussion}
+        }
+        
+        \vspace{1cm}
+        
+        \onslide<4->{
+        {\color{textMuted}GEN-63 RAD | Sai Ram Charan B}\\[0.2cm]
+        {\small\color{textMuted}New Jersey Institute of Technology}
+        }
+    \end{center}
+\end{frame}
+
+\end{document}
+

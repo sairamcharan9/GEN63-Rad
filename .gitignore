@@ -1,0 +1,101 @@
+# ===========================
+# DATA FILES - EXCLUDE ALL
+# ===========================
+PNG/
+PNG_filtered/
+images/
+*.csv
+*.zip
+*.dcm
+*.json
+*.json.gz
+chexbert_labels/
+annotations_KG/
+test_image.png
+
+# ===========================
+# LARGE BINARIES & TOOLS
+# ===========================
+azcopy*/
+azcopy_windows*/
+*.exe
+
+# ===========================
+# DOCUMENTATION - GENERATED
+# ===========================
+*.pdf
+train_log.txt
+documentation/*.pdf
+documentation/*.aux
+documentation/*.log
+documentation/*.out
+documentation/*.toc
+documentation/*.nav
+documentation/*.snm
+documentation/*.vrb
+documentation/*.synctex*
+
+# ===========================
+# Model Artifacts & Results
+# ===========================
+results/
+final_model/
+wandb/
+*.pth
+*.ckpt
+*.pt
+*.h5
+*.pkl
+pytorch_model.bin
+*.safetensors
+*.bin
+
+# ===========================
+# Python
+# ===========================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# ===========================
+# Environment & IDE
+# ===========================
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ===========================
+# OS Files
+# ===========================
+.DS_Store
+Thumbs.db
+desktop.ini

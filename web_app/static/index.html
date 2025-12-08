@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GEN63-RAD | X-Ray Analysis Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="dashboard">
+        <header class="header">
+            <div class="logo">
+                <span class="logo-icon">🩺</span>
+                <h1>GEN63-RAD</h1>
+            </div>
+            <div class="header-controls">
+                <div class="model-selector">
+                    <label for="model-select">Model:</label>
+                    <select id="model-select" disabled>
+                        <option value="">Loading models...</option>
+                    </select>
+                    <span class="model-status" id="model-status"></span>
+                </div>
+                <div class="eval-section">
+                    <label for="sample-count">Test Samples:</label>
+                    <select id="sample-count">
+                        <option value="50">50</option>
+                        <option value="100" selected>100</option>
+                        <option value="200">200</option>
+                        <option value="500">500</option>
+                        <option value="0">All (668)</option>
+                    </select>
+                    <button class="eval-btn" id="eval-btn">📊 Evaluate</button>
+                    <button class="history-btn" id="history-btn">📜 History</button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Evaluation Modal -->
+        <div class="modal" id="eval-modal" hidden>
+            <div class="modal-content modal-large">
+                <div class="modal-header">
+                    <h3>📊 Model Evaluation Results</h3>
+                    <button class="modal-close" id="modal-close">×</button>
+                </div>
+                <div class="modal-body" id="eval-results">
+                    <p class="placeholder">Select sample count and click Evaluate Model...</p>
+                </div>
+            </div>
+        </div>
+
+
+        <main class="main-grid">
+            <!-- Left Panel: Upload & Preview -->
+            <section class="panel upload-panel">
+                <h2>📤 Upload X-Ray</h2>
+                <div class="upload-section" id="drop-zone">
+                    <input type="file" id="file-input" accept="image/png, image/jpeg, image/jpg" hidden>
+                    <div class="upload-content">
+                        <div class="upload-icon">📁</div>
+                        <p>Drag & Drop or <span class="browse-link">Browse</span></p>
+                    </div>
+                </div>
+                <div class="preview-container" id="preview-container" hidden>
+                    <img id="image-preview" src="" alt="X-Ray Preview">
+                    <button class="remove-btn" id="remove-btn">×</button>
+                </div>
+                <button class="analyze-btn" id="analyze-btn" disabled>🔬 Analyze X-Ray</button>
+                <div class="loading-indicator" id="loading-section" hidden>
+                    <div class="spinner"></div>
+                    <span>Analyzing...</span>
+                </div>
+            </section>
+
+            <!-- Middle Panel: Report -->
+            <section class="panel report-panel">
+                <h2>📝 Findings Report</h2>
+                <div class="report-content" id="report-content">
+                    <p class="placeholder">Upload an X-ray image to generate findings.</p>
+                </div>
+            </section>
+
+            <!-- Right Panel: Classifications -->
+            <section class="panel classification-panel">
+                <h2>🔍 Classification (14 Labels)</h2>
+                <div class="classifications-list" id="classifications-list">
+                    <p class="placeholder">Classification results will appear here.</p>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <p>GEN63-RAD | NJIT - Sai Ram Charan B</p>
+        </footer>
+    </div>
+    <script src="script.js"></script>
+</body>
+
+</html>

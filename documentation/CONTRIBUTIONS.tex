@@ -1,0 +1,66 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{geometry}
+\geometry{a4paper, margin=1in}
+\usepackage{times}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage{enumitem}
+
+\title{\textbf{Individual Contributions}}
+\author{Sai Ram Charan Bandarupalli (sb2853)}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section*{Project: GEN63-RAD: Radiology Vision-Language Model}
+
+\section{System Architecture \& Design}
+\begin{itemize}
+    \item \textbf{Conceptualization:} Designed the \textbf{GEN63-RAD} architecture, a novel multi-task framework integrating vision and language modalities for automated radiology reporting.
+    \item \textbf{Model Selection:} Selected and integrated state-of-the-art components:
+    \begin{itemize}
+        \item \textbf{Vision Encoder:} Implemented \texttt{google/siglip-base-patch16-224} (SigLIP) for robust visual feature extraction.
+        \item \textbf{Language Model:} Integrated \texttt{microsoft/BioGPT-Large} as the decoder backbone to leverage its domain-specific biomedical pre-training.
+    \end{itemize}
+    \item \textbf{Multi-Task Mechanism:} Designed a dual-head architecture to simultaneously perform:
+    \begin{enumerate}
+        \item \textbf{Text Generation:} Generating detailed "Findings" sections of radiology reports.
+        \item \textbf{Pathology Classification:} Predicting 14 common thoracic diseases (e.g., Pneumonia, Cardiomegaly) using a dedicated linear classifier on pooled visual features.
+    \end{enumerate}
+\end{itemize}
+
+\section{Implementation \& Development}
+\begin{itemize}
+    \item \textbf{Codebase Development:} Built the complete training and inference pipeline in PyTorch (\texttt{src/train.py}, \texttt{src/model.py}, \texttt{src/data.py}).
+    \item \textbf{Parameter Efficiency:} Implemented \textbf{Low-Rank Adaptation (LoRA)} for the BioGPT decoder, reducing trainable parameters by \textbf{99.7\%} (from $\sim$350M to $\sim$4M), enabling efficient fine-tuning on consumer hardware.
+    \item \textbf{Instruction Tuning:} Developed an instruction-following mechanism using 8 randomized prompts (e.g., \textit{"Generate Findings:", "Describe the X-ray findings"}) to enhance model flexibility and user interaction.
+    \item \textbf{Optimization:} Configured mixed-precision training (BF16) and Gradient Accumulation to optimize memory usage and training stability.
+\end{itemize}
+
+\section{Data Engineering}
+\begin{itemize}
+    \item \textbf{Dataset Curation:} Processed the \textbf{CheXpert Plus} dataset, filtering for frontal view X-rays paired with radiology reports.
+    \item \textbf{Preprocessing Pipeline:}
+    \begin{itemize}
+        \item Implemented text extraction to isolate the \textbf{"Findings"} section, removing "Impression" to focus on descriptive reporting.
+        \item Sanitized classification labels (mapping uncertain labels \texttt{-1} to \texttt{0}) to ensure clean training signals.
+        \item Implemented image transformations (Resize, Normalize) compatible with the SigLIP encoder.
+    \end{itemize}
+\end{itemize}
+
+\section{Documentation \& Visualization}
+\begin{itemize}
+    \item \textbf{Methodology Report:} Authored the comprehensive \texttt{AI\_GEN\_63\_PHASE\_3.pdf} report, detailing the proposed methodology, system architecture, and experimental results.
+    \item \textbf{Poster Presentation:} Designed the professional conference-style poster (\texttt{AI\_GEN\_63\_PHASE\_3\_Poster.pdf}), featuring:
+    \begin{itemize}
+        \item A custom TikZ block diagram of the system architecture.
+        \item Comparative analysis tables with SOTA models.
+        \item Visual examples of model generation vs. ground truth.
+    \end{itemize}
+    \item \textbf{Performance Analysis:} Conducted quantitative evaluation using NLP metrics (BLEU-4: 0.23, ROUGE-L: 0.35) and classification metrics (AUC: 0.82), demonstrating competitive performance against benchmarks like CheXagent.
+\end{itemize}
+
+\end{document}

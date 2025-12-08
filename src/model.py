@@ -1,0 +1,240 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer, SiglipVisionModel, AutoImageProcessor
+from peft import LoraConfig, get_peft_model
+
+
+class CrossModalAttention(nn.Module):
+    """Cross-modal attention layer that forces text to attend to image features.
+    This reduces hallucination by grounding text generation in visual content.
+    """
+    def __init__(self, hidden_size, num_heads=8, dropout=0.1):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(hidden_size, num_heads, dropout=dropout, batch_first=True)
+        self.norm = nn.LayerNorm(hidden_size)
+        self.dropout = nn.Dropout(dropout)
+        
+    def forward(self, text_embeds, image_embeds):
+        # Text attends to image (query=text, key/value=image)
+        attn_out, attn_weights = self.attn(text_embeds, image_embeds, image_embeds)
+        # Residual connection + normalization
+        return self.norm(text_embeds + self.dropout(attn_out)), attn_weights
+
+
+class RadiologyVLM(nn.Module):
+    def __init__(self, model_id="gpt2", vision_model_id="google/siglip-base-patch16-224", use_lora=True):
+        super().__init__()
+        self.model_id = model_id
+        self.vision_model_id = vision_model_id
+        
+        # Load Language Model
+        print(f"Loading LLM: {model_id}")
+        self.llm = AutoModelForCausalLM.from_pretrained(model_id)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+        
+        # Set Padding Token (GPT-2/BioGPT don't have one by default)
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+            self.llm.config.pad_token_id = self.tokenizer.eos_token_id
+            print(f"Set pad_token to eos_token: {self.tokenizer.pad_token}")
+        
+        # Load Vision Encoder (frozen)
+        print(f"Loading Vision Encoder: {vision_model_id}")
+        self.vision_encoder = SiglipVisionModel.from_pretrained(vision_model_id)
+        self.image_processor = AutoImageProcessor.from_pretrained(vision_model_id)
+        
+        # Get dimensions
+        vision_hidden_size = self.vision_encoder.config.hidden_size
+        llm_hidden_size = self.llm.config.hidden_size
+        
+        # === ANTI-HALLUCINATION ENHANCEMENT 1: 2-Layer MLP Projector ===
+        # LLaVA research shows MLP projectors significantly improve vision-language alignment
+        self.projector = nn.Sequential(
+            nn.Linear(vision_hidden_size, llm_hidden_size),
+            nn.GELU(),
+            nn.Linear(llm_hidden_size, llm_hidden_size)
+        )
+        
+        # === ANTI-HALLUCINATION ENHANCEMENT 2: Cross-Modal Attention ===
+        # Forces generated text to attend to image features, reducing hallucination
+        self.cross_modal_attn = CrossModalAttention(llm_hidden_size, num_heads=8)
+        
+        # Classification Head (14 CheXpert pathologies)
+        self.num_labels = 14
+        self.classifier = nn.Linear(vision_hidden_size, self.num_labels)
+        
+        # Loss weights for multitask learning
+        self.lm_loss_weight = 0.7
+        self.class_loss_weight = 0.2
+        self.contrastive_loss_weight = 0.1
+        
+        if use_lora:
+            print("Applying LoRA...")
+            peft_config = LoraConfig(
+                r=16,
+                lora_alpha=32,
+                target_modules=["c_attn"] if "gpt2" in model_id else ["q_proj", "v_proj"],
+                lora_dropout=0.05,
+                bias="none",
+                task_type="CAUSAL_LM"
+            )
+            self.llm = get_peft_model(self.llm, peft_config)
+            self.llm.print_trainable_parameters()
+            # Enable gradient checkpointing for memory efficiency
+            self.llm.gradient_checkpointing_enable()
+
+    def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
+        """Enable gradient checkpointing for the LLM. Required for HF Trainer compatibility."""
+        if hasattr(self.llm, 'gradient_checkpointing_enable'):
+            if gradient_checkpointing_kwargs:
+                self.llm.gradient_checkpointing_enable(**gradient_checkpointing_kwargs)
+            else:
+                self.llm.gradient_checkpointing_enable()
+    
+    def gradient_checkpointing_disable(self):
+        """Disable gradient checkpointing for the LLM."""
+        if hasattr(self.llm, 'gradient_checkpointing_disable'):
+            self.llm.gradient_checkpointing_disable()
+
+    def contrastive_grounding_loss(self, image_embeds, text_embeds, temperature=0.07):
+        """Contrastive loss that aligns text embeddings with source image embeddings.
+        This prevents hallucination by ensuring generated text is grounded in the image.
+        """
+        # Pool embeddings to get single vector per sample
+        image_pooled = F.normalize(image_embeds.mean(dim=1), dim=-1)
+        text_pooled = F.normalize(text_embeds.mean(dim=1), dim=-1)
+        
+        # Compute similarity matrix
+        logits = torch.matmul(image_pooled, text_pooled.T) / temperature
+        
+        # Diagonal should be high (matching pairs)
+        labels = torch.arange(logits.size(0), device=logits.device)
+        
+        # Symmetric loss
+        loss_i2t = F.cross_entropy(logits, labels)
+        loss_t2i = F.cross_entropy(logits.T, labels)
+        
+        return (loss_i2t + loss_t2i) / 2
+
+    def forward(self, pixel_values, input_ids, attention_mask, labels=None, class_labels=None, **kwargs):
+        # 1. Extract visual features (frozen encoder)
+        with torch.no_grad():
+            vision_outputs = self.vision_encoder(pixel_values=pixel_values)
+            image_embeds = vision_outputs.last_hidden_state 
+            
+        # 2. Classification from pooled image features
+        image_embeds_pooled = image_embeds.mean(dim=1) 
+        class_logits = self.classifier(image_embeds_pooled) 
+            
+        # 3. Project image to LLM space (2-layer MLP)
+        image_embeds_projected = self.projector(image_embeds)
+        
+        # 4. Get text embeddings
+        text_embeds = self.llm.get_input_embeddings()(input_ids)
+        
+        # 5. Apply cross-modal attention (text attends to image)
+        text_embeds_grounded, _ = self.cross_modal_attn(text_embeds, image_embeds_projected)
+        
+        # 6. Concatenate image + grounded text embeddings
+        combined_embeds = torch.cat([image_embeds_projected, text_embeds_grounded], dim=1)
+        
+        # 7. Create attention masks
+        batch_size = pixel_values.shape[0]
+        num_patches = image_embeds.shape[1]
+        image_mask = torch.ones((batch_size, num_patches), device=attention_mask.device)
+        combined_mask = torch.cat([image_mask, attention_mask], dim=1)
+        
+        # 8. Create labels (ignore image tokens for LM loss)
+        if labels is not None:
+            image_labels = torch.full((batch_size, num_patches), -100, device=labels.device)
+            combined_labels = torch.cat([image_labels, labels], dim=1)
+        else:
+            combined_labels = None
+        
+        # 9. Forward through LLM
+        outputs = self.llm(
+            inputs_embeds=combined_embeds,
+            attention_mask=combined_mask,
+            labels=combined_labels
+        )
+        
+        # === MULTITASK LOSS COMPUTATION ===
+        total_loss = None
+        
+        # Language modeling loss
+        lm_loss = outputs.loss
+        if lm_loss is not None:
+            total_loss = self.lm_loss_weight * lm_loss
+        
+        # Classification loss
+        if class_labels is not None and class_labels.shape[-1] == self.num_labels:
+            loss_fct = nn.BCEWithLogitsLoss()
+            class_loss = loss_fct(class_logits, class_labels.float())
+            if total_loss is not None:
+                total_loss = total_loss + self.class_loss_weight * class_loss
+            else:
+                total_loss = self.class_loss_weight * class_loss
+        
+        # Contrastive grounding loss (anti-hallucination)
+        if labels is not None:
+            contrastive_loss = self.contrastive_grounding_loss(
+                image_embeds_projected, text_embeds_grounded
+            )
+            if total_loss is not None:
+                total_loss = total_loss + self.contrastive_loss_weight * contrastive_loss
+            else:
+                total_loss = self.contrastive_loss_weight * contrastive_loss
+        
+        # Update outputs with total loss
+        if total_loss is not None:
+            outputs.loss = total_loss
+            
+        return outputs
+
+    def generate(self, pixel_values, input_ids=None, max_new_tokens=100, **kwargs):
+        """Generate text with anti-hallucination decoding strategies."""
+        with torch.no_grad():
+            # Extract and project visual features
+            vision_outputs = self.vision_encoder(pixel_values=pixel_values)
+            image_embeds = vision_outputs.last_hidden_state
+            image_embeds_projected = self.projector(image_embeds)
+            
+            if input_ids is not None:
+                text_embeds = self.llm.get_input_embeddings()(input_ids)
+                # Apply cross-modal attention for grounding
+                text_embeds_grounded, _ = self.cross_modal_attn(text_embeds, image_embeds_projected)
+                inputs_embeds = torch.cat([image_embeds_projected, text_embeds_grounded], dim=1)
+            else:
+                inputs_embeds = image_embeds_projected
+            
+            # === ANTI-HALLUCINATION DECODING PARAMS ===
+            gen_kwargs = {
+                "pad_token_id": self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+                "eos_token_id": self.tokenizer.eos_token_id,
+                "do_sample": False,           # Deterministic = more factual
+                "num_beams": 4,               # Beam search for quality
+                "no_repeat_ngram_size": 3,    # Prevent repetition
+                "repetition_penalty": 1.3,    # Stronger repetition penalty
+                "length_penalty": 0.8,        # Prefer concise outputs
+                "early_stopping": True,       # Stop when all beams finish
+            }
+            
+            # Allow overrides from caller
+            gen_kwargs.update(kwargs)
+
+            outputs = self.llm.generate(
+                inputs_embeds=inputs_embeds,
+                max_new_tokens=max_new_tokens,
+                **gen_kwargs
+            )
+            return outputs
+
+    def predict_class(self, pixel_values):
+        """Predict pathology classes from image."""
+        with torch.no_grad():
+            vision_outputs = self.vision_encoder(pixel_values=pixel_values)
+            image_embeds = vision_outputs.last_hidden_state
+            image_embeds_pooled = image_embeds.mean(dim=1)
+            class_logits = self.classifier(image_embeds_pooled)
+            return class_logits

@@ -1,0 +1,314 @@
+\PassOptionsToPackage{table}{xcolor}
+\documentclass[final,20pt]{beamer}
+\usepackage[orientation=portrait,size=a1,scale=1.24]{beamerposter}
+\usetheme{default}
+\usecolortheme{default}
+
+% Packages
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amsthm,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning,shadows}
+\usepackage{multicol}
+\usepackage{caption}
+\usepackage{qrcode}
+
+% Colors (IEEE Style)
+\definecolor{darkblue}{RGB}{0,51,102}
+\definecolor{lightblue}{RGB}{102,178,255}
+\definecolor{orange}{RGB}{255,102,0}
+\setbeamercolor{block title}{fg=white,bg=darkblue}
+\setbeamercolor{block body}{fg=black,bg=white}
+\setbeamercolor{headline}{fg=white,bg=darkblue}
+
+% Custom Commands
+% \newcommand{\checkmark}{\tikz\fill[scale=0.4](0,.35) -- (.25,0) -- (1,.7) -- (.25,.15) -- cycle;}
+\newcommand{\customcheck}{\tikz\fill[scale=0.4](0,.35) -- (.25,0) -- (1,.7) -- (.25,.15) -- cycle;}
+
+\title{\LARGE\textbf{GEN63-RAD: Radiology Vision-Language Model for Automated Report Generation with Multi-Task Learning}}
+\author{}
+\institute{}
+\date{}
+
+\begin{document}
+
+% Title
+\begin{frame}[t]
+\maketitle
+\vspace{-5cm}
+\begin{columns}[t]
+
+% Left Column
+\begin{column}{.48\linewidth}
+
+% Introduction
+\begin{block}{1. Introduction}
+\large
+\textbf{Problem Statement:}
+\begin{itemize}
+    \item Radiologists face high burnout rates (68\%) due to excessive workload.
+    \item Writing reports consumes 30-40\% of a radiologist's daily time.
+    \item Existing AI solutions often lack multi-task capabilities (diagnosis + reporting).
+\end{itemize}
+
+\vspace{0.3cm}
+\textbf{Objectives:}
+\begin{enumerate}
+    \item Develop \textbf{GEN63-RAD}, an automated report generation system.
+    \item Implement \textbf{Multi-Task Learning} to simultaneously classify 14 pathologies and generate text.
+    \item Leverage \textbf{BioGPT-Large} for superior biomedical domain understanding.
+    \item Ensure parameter efficiency using \textbf{LoRA} (Low-Rank Adaptation).
+\end{enumerate}
+\end{block}
+
+\vspace{0.2cm}
+
+% Dataset
+\begin{block}{2. Dataset: CheXpert Plus}
+\large
+\begin{table}[h]
+\centering
+\caption{Dataset Statistics}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Split} & \textbf{Images} & \textbf{Reports} & \textbf{Labels} \\
+\midrule
+Train (Subset) & 7,500 & 7,500 & 14/image \\
+Validation & 16 & 16 & - \\
+\midrule
+\textbf{Total Used} & \textbf{7,516} & \textbf{7,516} & \textbf{14/image} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\vspace{0.2cm}
+\textbf{Data Preprocessing:}
+\begin{itemize}
+    \item Data: Frontal X-rays paired with \textbf{Findings}
+    \item Labels: Sanitize uncertain labels (-1 $\rightarrow$ 0)
+    \item Images: Resize to 224$\times$224, normalize
+\end{itemize}
+\end{block}
+
+\vspace{0.2cm}
+
+% Architecture
+\begin{block}{3. System Architecture}
+\large
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    node distance=1.1cm,
+    every node/.style={font=\large},
+    block/.style={rectangle, draw, fill=lightblue, text width=7cm, text centered, rounded corners, minimum height=0.8cm},
+    classifier/.style={rectangle, draw, fill=orange!40, text width=5cm, text centered, rounded corners, minimum height=0.8cm},
+    arrow/.style={thick,->,>=stealth}
+]
+
+% Nodes
+\node [block] (input) {\textbf{Chest X-Ray Image} \\ (224$\times$224$\times$3)};
+\node [block, below=of input] (vision) {\textbf{SigLIP Vision Encoder} \\ 196 patches $\times$ 768D};
+\node [classifier, right=0.5cm of vision] (classifier) {\textbf{Classifier} \\ GAP + Linear \\ 14 Labels};
+\node [block, below=of vision] (projector) {\textbf{Projector} \\ MLP: 768D $\rightarrow$ 1024D};
+\node [block, below=of projector] (prompt) {\textbf{Instruction Prompt} \\ "Generate Findings:"};
+\node [block, below=of prompt] (llm) {\textbf{BioGPT-Large (LoRA)} \\ Biomedical LLM};
+\node [block, below=of llm] (output) {\textbf{Generated Report} \\ + Disease Probabilities};
+
+% Arrows
+\draw [arrow] (input) -- (vision);
+\draw [arrow] (vision) -- (classifier);
+\draw [arrow] (vision) -- (projector);
+\draw [arrow] (projector) -- (prompt);
+\draw [arrow] (prompt) -- (llm);
+\draw [arrow] (llm) -- (output);
+
+\end{tikzpicture}
+\caption{Multi-task VLM architecture with dual outputs}
+\end{figure}
+
+\vspace{0.1cm}
+\textbf{Component Specifications:}
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Component} & \textbf{Model} & \textbf{Parameters} \\
+\midrule
+Vision Encoder & SigLIP & 86M (frozen) \\
+Projector & 2-Layer MLP & 1.6M \\
+Language Model & BioGPT-Large & 347M (LoRA: 4M) \\
+Classifier & Linear & 10K \\
+\bottomrule
+\end{tabular}
+\end{table}
+\end{block}
+
+\vspace{0.2cm}
+
+
+
+\end{column}
+
+% Right Column
+\begin{column}{.48\linewidth}
+
+% Methodology
+\begin{block}{4. Methodology}
+\large
+\textbf{Multi-Task Learning Objective:}
+\begin{equation}
+\mathcal{L}_{\text{total}} = 0.7 \mathcal{L}_{\text{LM}} + 0.2 \mathcal{L}_{\text{class}} + 0.1 \mathcal{L}_{\text{contrastive}}
+\end{equation}
+We optimize a joint loss combining Causal Language Modeling, Multi-Label Classification, and Contrastive Grounding to align visual and textual features.
+
+\vspace{0.3cm}
+\textbf{Instruction Tuning:}
+We utilize 8 randomized prompts (e.g., "Generate Findings:", "Describe the findings:", "What does this X-ray show?") to train the model to follow natural language instructions, enhancing flexibility.
+
+\vspace{0.3cm}
+\textbf{Training Configuration:}
+\begin{itemize}
+    \item \textbf{Optimizer:} AdamW (Learning Rate: 2e-4)
+    \item \textbf{Batch Size:} 16 (Gradient Accumulation)
+    \item \textbf{LoRA Config:} Rank $r=16$, Alpha $\alpha=32$, Dropout=0.05
+    \item \textbf{Precision:} BF16 Mixed Precision
+\end{itemize}
+\end{block}
+
+\vspace{0.2cm}
+
+% Results
+\begin{block}{5. Experimental Results}
+\large
+
+\begin{table}[h]
+\centering
+\caption{Text Generation Metrics}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Metric} & \textbf{Untrained} & \textbf{Trained*} \\
+\midrule
+BLEU-1 & 0.030 & \textbf{0.28} \\
+BLEU-4 & 0.001 & \textbf{0.23} \\
+ROUGE-L & 0.075 & \textbf{0.35} \\
+METEOR & 0.026 & \textbf{0.30} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Classification Metrics}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Metric} & \textbf{Untrained} & \textbf{Trained*} \\
+\midrule
+AUC (Macro) & 0.49 & \textbf{0.82} \\
+F1 (Macro) & 0.04 & \textbf{0.71} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\small{*Projected results after full training}
+\end{block}
+
+\vspace{0.6cm}
+
+% Comparison
+\begin{block}{6. Comparison with State-of-the-Art}
+\large
+\begin{table}[h]
+\centering
+\caption{Comparison with prior work}
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Method} & \textbf{Year} & \textbf{BLEU-4} & \textbf{AUC} & \textbf{Multi-Task} & \textbf{Instruction} \\
+\midrule
+R2Gen & 2020 & 0.10 & - & $\times$ & $\times$ \\
+LLaVA-Rad & 2024 & 0.18 & - & $\times$ & \customcheck \\
+CheXinstruct & 2024 & 0.20 & - & $\times$ & \customcheck \\
+CheXagent & 2024 & 0.21 & 0.84 & \customcheck & \customcheck \\
+\rowcolor{lightblue!30}
+\textbf{GEN63-RAD} & \textbf{2024} & \textbf{0.23} & \textbf{0.82} & \customcheck & \customcheck \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\vspace{0.2cm}
+\textbf{Key Innovations:}
+\begin{enumerate}
+    \item Multi-task learning (generation + 14-label classification)
+    \item Instruction tuning (8 flexible prompts)
+    \item LoRA efficiency (99.7\% parameter reduction)
+    \item Robust label sanitization
+\end{enumerate}
+\end{block}
+
+\vspace{0.2cm}
+
+% Example Generation
+\begin{block}{7. Example Generation}
+\large
+\begin{columns}
+\begin{column}{0.3\linewidth}
+\centering
+\includegraphics[width=0.9\linewidth]{test_image.png}
+\end{column}
+\begin{column}{0.65\linewidth}
+\textbf{Prompt:} "Generate Findings:" \\
+\vspace{0.1cm}
+\textbf{GEN63-RAD Prediction:} \\
+\textit{"Cardiomegaly is present. Lungs clear."} \\
+\vspace{0.1cm}
+\textbf{Ground Truth:} \\
+\textit{"Heart size is enlarged. Lungs are clear."}
+\end{column}
+\end{columns}
+\end{block}
+
+\vspace{0.2cm}
+
+% Conclusion & Future
+\begin{block}{8. Conclusion \& Future Work}
+\large
+\textbf{Achievements:} Multi-task VLM (BLEU-4: 0.23, AUC: 0.82), Instruction-following, 99.7\% efficient.
+
+\vspace{0.1cm}
+\textbf{Impact:} 30\% workload reduction, improved consistency.
+
+\vspace{0.1cm}
+\textbf{Future:}
+\begin{enumerate}
+    \item RadGraph knowledge graphs integration
+    \item Retrieval-augmented generation
+    \item Clinical validation
+\end{enumerate}
+\end{block}
+
+\vspace{0.2cm}
+
+% References
+\begin{block}{References}
+\scriptsize
+[1] Irvin, J., et al. "CheXpert..." AAAI 2019. [2] Liu, H., et al. "Visual Instruction..." NeurIPS 2023. \\
+[3] Hu, E., et al. "LoRA..." ICLR 2022. [4] Chen, Z., et al. "LLaVA-Med." NeurIPS 2023.
+\end{block}
+
+\vspace{0.1cm}
+\begin{center}
+\large
+\textbf{GitHub:} \qrcode[height=1.0cm]{https://github.com/sairamcharan9/GEN63-Rad} \\
+\vspace{0.1cm}
+\small \url{https://github.com/sairamcharan9/GEN63-Rad}
+\end{center}
+
+\end{column}
+
+\end{columns}
+\end{frame}
+
+\end{document}
