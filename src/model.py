@@ -26,7 +26,7 @@ class CrossModalAttention(nn.Module):
 
 class RadiologyVLM(nn.Module):
     # Trained parts that are saved as <name>.pt next to the LoRA adapter in llm/.
-    TRAINED_PARTS = ("classifier", "projector")
+    TRAINED_PARTS = ("classifier", "projector", "cross_modal_attn")
     # The whole model as the Hugging Face Trainer saves it in checkpoint-<step>/.
     RAW_CHECKPOINT = "pytorch_model.bin"
 
@@ -230,12 +230,22 @@ class RadiologyVLM(nn.Module):
             # Allow overrides from caller
             gen_kwargs.update(kwargs)
 
-            outputs = self.llm.generate(
-                inputs_embeds=inputs_embeds,
-                max_new_tokens=max_new_tokens,
-                **gen_kwargs
-            )
-            return outputs
+            # generate() embeds every new word itself, so ground those embeddings here, as
+            # forward() does. Beams of one image are neighbours, hence repeat_interleave.
+            def ground_new_words(module, args, embeds):
+                beams = embeds.shape[0] // image_embeds_projected.shape[0]
+                images = image_embeds_projected.repeat_interleave(beams, dim=0)
+                return self.cross_modal_attn(embeds, images)[0]
+
+            hook = self.llm.get_input_embeddings().register_forward_hook(ground_new_words)
+            try:
+                return self.llm.generate(
+                    inputs_embeds=inputs_embeds,
+                    max_new_tokens=max_new_tokens,
+                    **gen_kwargs
+                )
+            finally:
+                hook.remove()
 
     def predict_class(self, pixel_values):
         """Predict pathology classes from image."""
