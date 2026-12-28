@@ -8,7 +8,6 @@ from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from transformers import AutoTokenizer, AutoImageProcessor
-from peft import PeftModel
 from PIL import Image
 import io
 from google.cloud import storage
@@ -16,6 +15,7 @@ from google.cloud import storage
 # Add parent directory to path to import src modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from src.metrics import classification_report
 from src.model import RadiologyVLM
 
 app = FastAPI(title="GEN63-RAD API")
@@ -99,8 +99,9 @@ def download_checkpoint_from_gcs(checkpoint_name):
     """Download a checkpoint from GCS to local cache."""
     local_path = os.path.join(LOCAL_MODEL_CACHE, checkpoint_name)
     
-    # Check if already cached
-    if os.path.exists(local_path) and os.path.exists(os.path.join(local_path, "projector.pt")):
+    # Check if already cached. The marker is written last, so a broken download is not reused.
+    complete_marker = os.path.join(local_path, ".complete")
+    if os.path.exists(complete_marker):
         print(f"Using cached checkpoint: {local_path}")
         return local_path
     
@@ -123,6 +124,9 @@ def download_checkpoint_from_gcs(checkpoint_name):
                 print(f"  Downloading: {rel_path}")
                 blob.download_to_filename(local_file)
         
+        if not os.path.exists(os.path.join(local_path, RadiologyVLM.RAW_CHECKPOINT)):
+            RadiologyVLM.check_components(local_path)  # raises if the bucket had no model there
+        open(complete_marker, "w").close()
         print(f"Downloaded checkpoint to: {local_path}")
         return local_path
     except Exception as e:
@@ -135,33 +139,11 @@ def load_model_from_path(model_path, model_name):
     
     print(f"Loading model from: {model_path}")
     
-    # Initialize base architecture if not done
-    if model is None:
-        model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID, use_lora=False)
-    
-    # Load Projector
-    projector_path = os.path.join(model_path, "projector.pt")
-    if os.path.exists(projector_path):
-        print(f"  Loading projector...")
-        state_dict = torch.load(projector_path, map_location=DEVICE)
-        model.projector.load_state_dict(state_dict)
-    else:
-        print(f"  WARNING: projector.pt not found in {model_path}")
-    
-    # Load LoRA adapter
-    llm_path = os.path.join(model_path, "llm")
-    if os.path.exists(llm_path):
-        print(f"  Loading LoRA adapter...")
-        # Need to reload base LLM if switching adapters
-        if current_model_name is not None:
-            # Reload base model
-            from transformers import AutoModelForCausalLM
-            model.llm = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-        model.llm = PeftModel.from_pretrained(model.llm, llm_path)
-        model.llm.to(DEVICE)
-    
-    model.to(DEVICE)
-    model.eval()
+    # Check first, then drop the old model before loading: two would not fit in memory.
+    # If loading fails, no model is active, so /predict answers 503 instead of false scores.
+    RadiologyVLM.check_components(model_path)
+    model = current_model_name = None
+    model = RadiologyVLM.from_checkpoint(model_path, MODEL_ID, VISION_MODEL_ID, DEVICE)
     
     # Load tokenizer & processor if not done
     if tokenizer is None:
@@ -287,7 +269,6 @@ async def predict(file: UploadFile = File(...)):
 # ===== EVALUATION ENDPOINT =====
 import pandas as pd
 import numpy as np
-from sklearn.metrics import roc_auc_score
 
 CHEXLOCALIZE_ROOT = "chexlocalize/chexlocalize/CheXpert"
 TEST_CSV = os.path.join(CHEXLOCALIZE_ROOT, "test_labels.csv")
@@ -350,15 +331,11 @@ async def evaluate_model(max_samples: int = 100):
                     logits = model.predict_class(pixel_values)
                     probs = torch.sigmoid(logits).cpu().numpy()[0]
                 
-                # Get ground truth labels (handle -1 as 0)
-                labels = []
-                for col in label_cols:
-                    val = row[col]
-                    # Treat uncertain (-1) as negative (0)
-                    labels.append(1.0 if val == 1 else 0.0)
-                
-                all_preds.append(probs[:len(label_cols)])
-                all_labels.append(labels)
+                # Pair labels and scores by name, the file has its own column order.
+                # Blank is negative, unsure (-1) is unknown and left out, as in training.
+                values = [0.0 if pd.isna(row[col]) else float(row[col]) for col in label_cols]
+                all_labels.append([np.nan if value == -1 else value for value in values])
+                all_preds.append([probs[LABELS.index(col)] for col in label_cols])
                 processed += 1
                 
                 if processed % 50 == 0:
@@ -374,25 +351,12 @@ async def evaluate_model(max_samples: int = 100):
             return {"error": "No images could be processed", "model": current_model_name}
         
         # Compute AUC
-        y_true = np.array(all_labels)
-        y_pred = np.array(all_preds)
-        
-        per_class_auc = {}
-        valid_aucs = []
-        
-        for i, label in enumerate(label_cols):
-            try:
-                # Check if both classes present
-                if len(np.unique(y_true[:, i])) > 1:
-                    auc = roc_auc_score(y_true[:, i], y_pred[:, i])
-                    per_class_auc[label] = round(auc, 4)
-                    valid_aucs.append(auc)
-                else:
-                    per_class_auc[label] = "N/A (single class)"
-            except Exception as e:
-                per_class_auc[label] = f"Error: {str(e)}"
-        
-        macro_auc = round(np.mean(valid_aucs), 4) if valid_aucs else 0.0
+        metrics = classification_report(all_labels, all_preds, label_cols)
+        per_class_auc = {
+            label: "N/A (single class)" if values["auc"] is None else round(values["auc"], 4)
+            for label, values in metrics["per_label"].items()
+        }
+        macro_auc = round(metrics["macro_auc"], 4) if metrics["macro_auc"] is not None else 0.0
         
         result = {
             "model": current_model_name,

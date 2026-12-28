@@ -1,8 +1,10 @@
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer, SiglipVisionModel, AutoImageProcessor
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model
 
 
 class CrossModalAttention(nn.Module):
@@ -23,6 +25,15 @@ class CrossModalAttention(nn.Module):
 
 
 class RadiologyVLM(nn.Module):
+    # forward() returns a mean loss. Without this the Trainer sees **kwargs, takes the loss as already
+    # divided by the accumulation steps, and logs and backpropagates it that many times too large.
+    accepts_loss_kwargs = False
+
+    # Trained parts that are saved as <name>.pt next to the LoRA adapter in llm/.
+    TRAINED_PARTS = ("classifier", "projector", "cross_modal_attn")
+    # The whole model as the Hugging Face Trainer saves it in checkpoint-<step>/.
+    RAW_CHECKPOINT = "pytorch_model.bin"
+
     def __init__(self, model_id="gpt2", vision_model_id="google/siglip-base-patch16-224", use_lora=True):
         super().__init__()
         self.model_id = model_id
@@ -42,6 +53,7 @@ class RadiologyVLM(nn.Module):
         # Load Vision Encoder (frozen)
         print(f"Loading Vision Encoder: {vision_model_id}")
         self.vision_encoder = SiglipVisionModel.from_pretrained(vision_model_id)
+        self.vision_encoder.requires_grad_(False)
         self.image_processor = AutoImageProcessor.from_pretrained(vision_model_id)
         
         # Get dimensions
@@ -63,6 +75,10 @@ class RadiologyVLM(nn.Module):
         # Classification Head (14 CheXpert pathologies)
         self.num_labels = 14
         self.classifier = nn.Linear(vision_hidden_size, self.num_labels)
+        
+        # Weight of positive images per label, set from the training split. Only the loss uses it,
+        # so it is not part of the checkpoint.
+        self.register_buffer("pos_weight", torch.ones(self.num_labels), persistent=False)
         
         # Loss weights for multitask learning
         self.lm_loss_weight = 0.7
@@ -97,13 +113,15 @@ class RadiologyVLM(nn.Module):
         if hasattr(self.llm, 'gradient_checkpointing_disable'):
             self.llm.gradient_checkpointing_disable()
 
-    def contrastive_grounding_loss(self, image_embeds, text_embeds, temperature=0.07):
+    def contrastive_grounding_loss(self, image_embeds, text_embeds, text_mask, temperature=0.07):
         """Contrastive loss that aligns text embeddings with source image embeddings.
         This prevents hallucination by ensuring generated text is grounded in the image.
         """
         # Pool embeddings to get single vector per sample
         image_pooled = F.normalize(image_embeds.mean(dim=1), dim=-1)
-        text_pooled = F.normalize(text_embeds.mean(dim=1), dim=-1)
+        # Average over real words only, not over padding
+        text_mask = text_mask.unsqueeze(-1).to(text_embeds.dtype)
+        text_pooled = F.normalize((text_embeds * text_mask).sum(dim=1) / text_mask.sum(dim=1), dim=-1)
         
         # Compute similarity matrix
         logits = torch.matmul(image_pooled, text_pooled.T) / temperature
@@ -169,8 +187,13 @@ class RadiologyVLM(nn.Module):
         
         # Classification loss
         if class_labels is not None and class_labels.shape[-1] == self.num_labels:
-            loss_fct = nn.BCEWithLogitsLoss()
-            class_loss = loss_fct(class_logits, class_labels.float())
+            # NaN marks an unsure label: average over the known ones only
+            known = ~torch.isnan(class_labels)
+            targets = torch.where(known, class_labels, torch.zeros_like(class_labels)).float()
+            losses = F.binary_cross_entropy_with_logits(
+                class_logits, targets, pos_weight=self.pos_weight, reduction="none"
+            )
+            class_loss = (losses * known).sum() / known.sum().clamp(min=1)
             if total_loss is not None:
                 total_loss = total_loss + self.class_loss_weight * class_loss
             else:
@@ -179,7 +202,7 @@ class RadiologyVLM(nn.Module):
         # Contrastive grounding loss (anti-hallucination)
         if labels is not None:
             contrastive_loss = self.contrastive_grounding_loss(
-                image_embeds_projected, text_embeds_grounded
+                image_embeds_projected, text_embeds_grounded, attention_mask
             )
             if total_loss is not None:
                 total_loss = total_loss + self.contrastive_loss_weight * contrastive_loss
@@ -223,12 +246,22 @@ class RadiologyVLM(nn.Module):
             # Allow overrides from caller
             gen_kwargs.update(kwargs)
 
-            outputs = self.llm.generate(
-                inputs_embeds=inputs_embeds,
-                max_new_tokens=max_new_tokens,
-                **gen_kwargs
-            )
-            return outputs
+            # generate() embeds every new word itself, so ground those embeddings here, as
+            # forward() does. Beams of one image are neighbours, hence repeat_interleave.
+            def ground_new_words(module, args, embeds):
+                beams = embeds.shape[0] // image_embeds_projected.shape[0]
+                images = image_embeds_projected.repeat_interleave(beams, dim=0)
+                return self.cross_modal_attn(embeds, images)[0]
+
+            hook = self.llm.get_input_embeddings().register_forward_hook(ground_new_words)
+            try:
+                return self.llm.generate(
+                    inputs_embeds=inputs_embeds,
+                    max_new_tokens=max_new_tokens,
+                    **gen_kwargs
+                )
+            finally:
+                hook.remove()
 
     def predict_class(self, pixel_values):
         """Predict pathology classes from image."""
@@ -238,3 +271,43 @@ class RadiologyVLM(nn.Module):
             image_embeds_pooled = image_embeds.mean(dim=1)
             class_logits = self.classifier(image_embeds_pooled)
             return class_logits
+
+    def save_components(self, path):
+        """Save every trained part. The frozen vision encoder is the public one, saved for reference."""
+        os.makedirs(path, exist_ok=True)
+        self.llm.save_pretrained(os.path.join(path, "llm"))
+        self.vision_encoder.save_pretrained(os.path.join(path, "vision_encoder"))
+        for name in self.TRAINED_PARTS:
+            torch.save(getattr(self, name).state_dict(), os.path.join(path, f"{name}.pt"))
+
+    @classmethod
+    def check_components(cls, path):
+        """Raise if a trained part is missing: a random one would give plausible but false output."""
+        if os.path.exists(os.path.join(path, cls.RAW_CHECKPOINT)):
+            return  # holds the whole model; load_state_dict() reports any missing part
+        needed = [f"{name}.pt" for name in cls.TRAINED_PARTS] + ["llm"]
+        missing = [name for name in needed if not os.path.exists(os.path.join(path, name))]
+        if missing:
+            raise FileNotFoundError(
+                f"{path} is not a complete trained model, missing: {', '.join(missing)}. "
+                f"Train again, or load a training checkpoint that has {cls.RAW_CHECKPOINT}."
+            )
+
+    @classmethod
+    def from_checkpoint(cls, path, model_id, vision_model_id, device="cpu"):
+        """Load a trained model, ready for inference.
+
+        `path` is a folder from save_components() or a raw training checkpoint.
+        """
+        cls.check_components(path)
+        raw = os.path.join(path, cls.RAW_CHECKPOINT)
+        if os.path.exists(raw):
+            model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=True)
+            model.load_state_dict(torch.load(raw, map_location="cpu", weights_only=True, mmap=True))
+            return model.to(device).eval()
+        model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=False)
+        for name in cls.TRAINED_PARTS:
+            state = torch.load(os.path.join(path, f"{name}.pt"), map_location="cpu", weights_only=True)
+            getattr(model, name).load_state_dict(state)
+        model.llm = PeftModel.from_pretrained(model.llm, os.path.join(path, "llm"))
+        return model.to(device).eval()

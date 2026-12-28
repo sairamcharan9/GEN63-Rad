@@ -1,13 +1,12 @@
 import torch
 from torch.utils.data import DataLoader
-from transformers import AutoTokenizer, AutoImageProcessor
-from peft import PeftModel
+from transformers import AutoTokenizer
 from src.model import RadiologyVLM
 from src.data import CheXpertPlusDataset
+from src.metrics import classification_report, print_report
+import json
 import os
 import numpy as np
-from sklearn.metrics import roc_auc_score
-import pandas as pd
 
 # Config
 OUTPUT_DIR = "./final_model" 
@@ -18,17 +17,14 @@ VISION_MODEL_ID = "google/siglip-base-patch16-224"
 CHEXLOCALIZE_ROOT = "chexlocalize/chexlocalize/CheXpert"
 CSV_PATH = os.path.join(CHEXLOCALIZE_ROOT, "test_labels.csv")
 IMAGE_ROOT = CHEXLOCALIZE_ROOT
+METRICS_FILE = "test_metrics.json"
 
 def collate_fn(batch):
     pixel_values = torch.stack([item['pixel_values'] for item in batch])
     input_ids = torch.stack([item['input_ids'] for item in batch])
     attention_mask = torch.stack([item['attention_mask'] for item in batch])
     
-    # Handle class labels
-    if 'class_labels' in batch[0] and batch[0]['class_labels'].numel() > 0:
-        class_labels = torch.stack([item['class_labels'] for item in batch])
-    else:
-        class_labels = None
+    class_labels = torch.stack([item['class_labels'] for item in batch])
         
     return {
         'pixel_values': pixel_values,
@@ -38,31 +34,12 @@ def collate_fn(batch):
         'image_paths': [item['image_path'] for item in batch]
     }
 
-def run_evaluation():
-    print("1. Initializing Architecture...")
-    model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID, use_lora=False)
-    
-    print(f"2. Loading Trained Weights from {OUTPUT_DIR}...")
-    
-    projector_path = os.path.join(OUTPUT_DIR, "projector.pt")
-    if os.path.exists(projector_path):
-        print("   Loading Projector weights...")
-        model.projector.load_state_dict(torch.load(projector_path))
-    else:
-        print("⚠️ WARNING: Projector weights not found!")
-
-    llm_path = os.path.join(OUTPUT_DIR, "llm")
-    if os.path.exists(llm_path):
-        print("   Loading LoRA Adapter...")
-        model.llm = PeftModel.from_pretrained(model.llm, llm_path)
-    else:
-        print("⚠️ WARNING: LoRA weights not found!")
-
+def run_evaluation(model_path=OUTPUT_DIR):
+    print(f"1. Loading trained model from {model_path}...")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device)
-    model.eval()
+    model = RadiologyVLM.from_checkpoint(model_path, MODEL_ID, VISION_MODEL_ID, device)
     
-    print("3. Preparing Dataset...")
+    print("2. Preparing Dataset...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -79,7 +56,7 @@ def run_evaluation():
     
     dataloader = DataLoader(dataset, batch_size=8, shuffle=False, collate_fn=collate_fn, num_workers=4)
     
-    print("4. Running Evaluation...")
+    print("3. Running Evaluation...")
     
     all_preds = []
     all_labels = []
@@ -97,9 +74,8 @@ def run_evaluation():
             logits = model.predict_class(pixel_values)
             probs = torch.sigmoid(logits).cpu().numpy()
             
-            if class_labels is not None:
-                all_preds.append(probs)
-                all_labels.append(class_labels.numpy())
+            all_preds.append(probs)
+            all_labels.append(class_labels.numpy())
             
             # --- Text Generation (Qualitative Check) ---
             if samples_printed < num_samples_to_print:
@@ -129,38 +105,14 @@ def run_evaluation():
     print("EVALUATION RESULTS")
     print("="*30)
     
-    if all_labels:
-        y_true = np.concatenate(all_labels, axis=0)
-        y_pred = np.concatenate(all_preds, axis=0)
-        
-        print(f"y_true shape: {y_true.shape}")
-        print(f"y_pred shape: {y_pred.shape}")
-        
-        labels = [
-            'Enlarged Cardiomediastinum', 'Cardiomegaly', 'Lung Opacity', 
-            'Lung Lesion', 'Edema', 'Consolidation', 'Pneumonia', 'Atelectasis', 
-            'Pneumothorax', 'Pleural Effusion', 'Pleural Other', 'Fracture', 
-            'Support Devices', 'No Finding'
-        ]
-        
-        aucs = []
-        print("\nPer-Class AUC:")
-        for j, label in enumerate(labels):
-            try:
-                # Check if class has both 0 and 1
-                if len(np.unique(y_true[:, j])) > 1:
-                    auc = roc_auc_score(y_true[:, j], y_pred[:, j])
-                    aucs.append(auc)
-                    print(f"{label}: {auc:.4f}")
-                else:
-                    print(f"{label}: Skipped (Only one class present)")
-            except Exception as e:
-                print(f"{label}: Error ({e})")
-                
-        if aucs:
-            print(f"\nMacro AUC: {np.mean(aucs):.4f}")
-    else:
-        print("No labels found for evaluation.")
+    report = classification_report(np.concatenate(all_labels), np.concatenate(all_preds), dataset.label_cols)
+    print_report(report)
+    with open(METRICS_FILE, "w") as f:
+        json.dump(report, f, indent=2)
+    print(f"Saved to {METRICS_FILE}")
 
 if __name__ == "__main__":
-    run_evaluation()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default=OUTPUT_DIR, help="final_model folder or raw training checkpoint")
+    run_evaluation(parser.parse_args().model)

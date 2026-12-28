@@ -99,3 +99,6 @@ venv.bak/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Open-i data, weights and results (openi/prepare.py)
+openi_data/

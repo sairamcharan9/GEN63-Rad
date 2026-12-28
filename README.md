@@ -40,7 +40,7 @@ This project implements a state-of-the-art Vision-Language Model (VLM) for autom
 5. **Classification Head**: Multi-task learning component
    - Predicts 14 CheXpert pathology labels
    - Uses Global Average Pooling + Linear layer
-   - Loss: Binary Cross-Entropy with Logits
+   - Loss: Binary Cross-Entropy with Logits, weighted per label; unsure labels are left out
 
 ### Multi-Task Learning
 
@@ -49,6 +49,9 @@ The model simultaneously performs:
 - **Disease Classification**: Multi-label classification with BCE loss
 - **Contrastive Alignment**: InfoNCE loss for visual grounding
 - **Combined Loss**: `0.7 * LM + 0.2 * Class + 0.1 * Contrastive`
+
+The class loss counts positive images more, by negatives / positives per label. The scores in the web app
+are therefore good for ranking but are not calibrated probabilities: rare conditions score too high.
 
 ## Features
 
@@ -90,8 +93,8 @@ Predicts probabilities for 14 CheXpert pathologies:
 - METEOR
 
 **Classification Metrics:**
-- AUC-ROC (Macro)
-- F1-Score (Macro)
+- AUC-ROC and F1 per label with image counts, and their macro averages
+- Computed on the full validation set after every epoch and saved to `val_metrics.jsonl`
 
 ## Dataset
 
@@ -106,10 +109,10 @@ Predicts probabilities for 14 CheXpert pathologies:
   - RadGraph knowledge graphs (for future enhancement)
 
 ### Data Processing
-1. **Filtering**: Only samples with both Findings and Impression
-2. **Label Sanitization**: Replace uncertain labels (-1) with 0
-3. **Split**: Official train/validation split from dataset
-4. **Image Preprocessing**: Resize to 224×224, normalize
+1. **Filtering**: Only frontal images whose report has a Findings section
+2. **Labels**: Unsure labels (-1) are masked. Blank labels count as negative, because reports mostly name what is present
+3. **Split**: Official train/validation split; training stops if a patient is in both
+4. **Image Preprocessing**: SigLIP image processor, the same in training and in the web app
 
 ## Implementation Details
 
@@ -123,7 +126,7 @@ Predicts probabilities for 14 CheXpert pathologies:
   - Rank (r): 16
   - Alpha: 32
   - Dropout: 0.05
-  - Target Modules: ["c_attn"] for GPT-2
+  - Target Modules: ["q_proj", "v_proj"]
 ```
 
 ### Hardware Requirements
@@ -197,10 +200,10 @@ from transformers import AutoTokenizer, AutoImageProcessor
 from PIL import Image
 import torch
 
-# Load model
-model = RadiologyVLM(model_id="microsoft/BioGPT-Large", vision_model_id="google/siglip-base-patch16-224")
-model.load_state_dict(torch.load("path/to/checkpoint/pytorch_model.bin")) # If not using full save_pretrained
-model.eval()
+# Load a trained model: a final_model folder, or a raw training checkpoint with pytorch_model.bin.
+# It stops with an error if a trained part is missing.
+model = RadiologyVLM.from_checkpoint(
+    "final_model", "microsoft/BioGPT-Large", "google/siglip-base-patch16-224")
 
 # Load image
 image = Image.open("path/to/xray.png").convert('RGB')
@@ -233,33 +236,40 @@ print(f"Disease Probabilities: {class_probs}")
 
 ## Results
 
-### Current Training Status (7,500 samples, SigLIP + BioGPT-Large)
-- **Training Environment**: Google Colab T4 GPU
-- **Loss Convergence**: 
-  - Epoch 0.85: Loss ~29.31
-  - Epoch 1.70: Loss ~6.75 (Rapid convergence observed)
-- **Target Metrics**: 
-  - BLEU-4 > 0.15
-  - AUC > 0.80
+**The two earlier training runs never trained the score layer.** Their checkpoints and logs were found in
+the project's bucket. On 127 frontal CheXpert test images their macro AUC is 0.503 (December 1, 2025,
+GPT-2) and 0.464 (December 8, 2025, BioGPT-Large), which is guessing.
 
-### Baseline Metrics (Before Training)
-| Metric | Value |
-|--------|-------|
-| BLEU-1 | 0.0299 |
-| BLEU-4 | 0.0012 |
-| ROUGE-L | 0.0751 |
-| METEOR | 0.0256 |
-| AUC (Macro) | 0.4907 |
-| F1 (Macro) | 0.0373 |
+A new score layer, trained only on open Indiana University X-rays, reaches 0.728 on the same images. This
+is part of the official test set, so it is not comparable with published results. The reports the model
+writes have not been measured. All figures and how they were made: [openi/RESULTS.md](openi/RESULTS.md).
+[REAL_RUN.md](REAL_RUN.md) has the commands to train the full model on CheXpert.
 
-*Note: These are baseline metrics from untrained model. Performance improves significantly after full training.*
+### Projected, not measured
+| Metric | Projected |
+|--------|-----------|
+| BLEU-4 | 0.15-0.25 |
+| ROUGE-L | 0.30-0.40 |
+| AUC (Macro) | 0.75-0.85 |
+| F1 (Macro) | 0.60-0.75 |
 
-### Expected Performance (After Full Training)
-Based on similar architectures:
-- **BLEU-4**: 0.15-0.25
-- **ROUGE-L**: 0.30-0.40
-- **AUC**: 0.75-0.85
-- **F1**: 0.60-0.75
+The report and the poster in `documentation/` show an AUC of 0.82 and an F1 of 0.71. Those are
+projected as well.
+
+### Training loss of the December 8 run
+From its `trainer_state.json`: 29.31 at epoch 0.85, 6.75 at 1.70, 4.53 at 2.55, 3.65 at 3.39 and 3.00 at
+4.24. The code of that time could log the loss up to 8 times too large, see [HILL_CLIMB.md](HILL_CLIMB.md).
+
+### Noted before training, no log kept
+BLEU-1 0.0299, BLEU-4 0.0012, ROUGE-L 0.0751, METEOR 0.0256, AUC (Macro) 0.4907, F1 (Macro) 0.0373. The
+evaluation code of that time used at most 20 images.
+
+### Tests
+```bash
+python -m pytest tests
+```
+The tests use a tiny random model and made-up images on a CPU and download nothing. They prove that
+the code works, not how good the model is.
 
 ## Project Structure
 
@@ -267,8 +277,11 @@ Based on similar architectures:
 AI-chexpert/
 ├── src/
 │   ├── data.py              # Dataset implementation
-│   ├── model.py             # RadiologyVLM architecture
+│   ├── metrics.py           # AUC, F1 and counts per label
+│   ├── model.py             # RadiologyVLM architecture, saving and loading
 │   └── train.py             # Training script
+├── tests/                   # One test per known fault, on a tiny model
+├── web_app/                 # FastAPI app
 ├── chexbert_labels/
 │   └── report_fixed.json    # CheXbert annotations
 ├── annotations_KG/
@@ -311,7 +324,7 @@ AI-chexpert/
 ### Novel Contributions
 1. **Multi-Task Learning**: Combines report generation with disease classification
 2. **Instruction Tuning**: Flexible prompt-based generation (8 different formats)
-3. **Label Sanitization**: Robust handling of uncertain labels (-1 → 0)
+3. **Label Handling**: Unsure labels are masked instead of counted as negative
 4. **Comprehensive Metrics**: Both NLG and classification metrics
 5. **Cloud-Ready**: Full GCS integration for scalable training
 
