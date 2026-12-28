@@ -24,6 +24,10 @@ class CheXpertPlusDataset(Dataset):
         self.labels_path = labels_path
         self.path_col = path_col
 
+        # Without labels the score layer would silently stay untrained, so stop at once.
+        if labels_path and not os.path.exists(labels_path):
+            raise FileNotFoundError(f"CheXbert label file not found: {labels_path}")
+
         # Load CSV
         self.df = pd.read_csv(csv_path)
         
@@ -36,7 +40,7 @@ class CheXpertPlusDataset(Dataset):
         ]
 
         # Load Labels if provided
-        if labels_path and os.path.exists(labels_path):
+        if labels_path:
             print(f"Loading CheXbert labels from {labels_path}...")
             labels_df = pd.read_json(labels_path, lines=True)
             # Merge
@@ -51,11 +55,10 @@ class CheXpertPlusDataset(Dataset):
         
         # Check if labels exist in DF (e.g. for CheXlocalize)
         if not all(col in self.df.columns for col in self.label_cols):
-            print("Warning: Label columns not found in dataset. Classification will be skipped.")
-            self.label_cols = []
-        else:
-            # Ensure numeric
-            self.df[self.label_cols] = self.df[self.label_cols].fillna(0)
+            missing = [col for col in self.label_cols if col not in self.df.columns]
+            raise ValueError(f"Label columns missing in {labels_path or csv_path}: {', '.join(missing)}")
+        # Ensure numeric
+        self.df[self.label_cols] = self.df[self.label_cols].fillna(0)
         
         # Filter for rows with Findings (Impression is no longer required)
         if 'section_findings' in self.df.columns:
@@ -228,10 +231,7 @@ class CheXpertPlusDataset(Dataset):
         text_labels = input_ids.masked_fill(attention_mask == 0, -100)
         
         # Labels
-        if self.label_cols:
-            class_labels = torch.tensor(row[self.label_cols].values.astype(float), dtype=torch.float)
-        else:
-            class_labels = torch.tensor([])
+        class_labels = torch.tensor(row[self.label_cols].values.astype(float), dtype=torch.float)
 
         return {
             'pixel_values': pixel_values,

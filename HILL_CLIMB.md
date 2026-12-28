@@ -19,3 +19,4 @@ assertion changed. Measured again on the original code: still 0 of 9, for the sa
 | 3 | 3. Image-text attention lost | Save and load `cross_modal_attn.pt`; a hook in `generate()` applies the attention to every new word | 2 | 3 | yes | Word-by-word output equals the full pass, for greedy and beam search |
 | 4 | 4. Images scaled differently | `data.py` uses the SigLIP processor by default, so no caller can forget it | 3 | 4 | yes | Training and web app get bit-equal pixels |
 | 5 | 5. Padding in the text loss | Add an end token, set padding labels to -100, and leave padding out of the contrastive text average too | 4 | 5 | yes | Changing the padding no longer changes the loss |
+| 6 | 7. Missing label file only warned | Raise an error before the CSV is read; also when a label column is missing | 5 | 6 | yes | The run stops before the model is built |
