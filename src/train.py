@@ -3,7 +3,7 @@ import os
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
-from transformers import Trainer, TrainingArguments, AutoTokenizer
+from transformers import AutoTokenizer, Trainer, TrainerCallback, TrainingArguments
 from data import CheXpertPlusDataset, compute_pos_weight
 from metrics import classification_report, print_report
 from model import RadiologyVLM
@@ -18,6 +18,40 @@ def score_dataset(model, dataset, collate_fn, batch_size):
         scores.append(torch.sigmoid(logits).float().cpu())
         labels.append(batch['class_labels'])
     return classification_report(torch.cat(labels).numpy(), torch.cat(scores).numpy(), dataset.label_cols)
+
+
+class ValidationTracker(TrainerCallback):
+    """After every epoch: score the validation set, log it, and keep the best model.
+
+    Best means the highest macro AUC. If AUC is undefined for every label, the last epoch wins.
+    """
+    def __init__(self, model, dataset, collate_fn, batch_size, output_dir):
+        self.model, self.dataset, self.collate_fn = model, dataset, collate_fn
+        self.batch_size = batch_size
+        self.log_path = os.path.join(output_dir, "val_metrics.jsonl")
+        self.best_path = os.path.join(output_dir, "best_model")
+        self.epoch, self.best, self.best_state = 0, None, None
+        os.makedirs(output_dir, exist_ok=True)
+        open(self.log_path, "w").close()
+
+    def on_epoch_end(self, args, state, control, **kwargs):
+        self.epoch += 1
+        report = score_dataset(self.model, self.dataset, self.collate_fn, self.batch_size)
+        print(f"\nValidation after epoch {self.epoch}:")
+        print_report(report)
+        entry = {"epoch": self.epoch, "updates": state.global_step, **report}
+        with open(self.log_path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+        auc, best_auc = entry["macro_auc"], self.best and self.best["macro_auc"]
+        if best_auc is None or (auc is not None and auc > best_auc):
+            self.best = entry
+            self.best_state = {name: p.detach().cpu().clone()
+                               for name, p in self.model.named_parameters() if p.requires_grad}
+            self.model.save_components(self.best_path)
+
+    def restore_best(self):
+        self.model.load_state_dict(self.best_state, strict=False)
 
 
 def train():
@@ -168,24 +202,22 @@ def train():
         data_collator=collate_fn,
         compute_metrics=compute_metrics
     )
+    tracker = ValidationTracker(model, val_dataset, collate_fn, BATCH_SIZE, args.output_dir)
+    trainer.add_callback(tracker)
     
     print(f"Starting Training on device: {training_args.device}...")
     trainer.train()
     
     # Save Model Components
     output_path = "./final_model"
-    print("Saving trained model...")
+    tracker.restore_best()
+    print(f"Saving the model of epoch {tracker.best['epoch']}, "
+          f"the best of {tracker.epoch} by validation AUC ({tracker.best['macro_auc']})...")
     model.save_components(output_path)
     
     print("Saving Tokenizer...")
     tokenizer.save_pretrained(output_path)
     print("Training Complete.")
-
-    # --- Classification on the full validation set ---
-    report = score_dataset(model, val_dataset, collate_fn, BATCH_SIZE)
-    print_report(report)
-    with open(os.path.join(args.output_dir, "val_metrics.jsonl"), "w") as f:
-        f.write(json.dumps({"epoch": EPOCHS, **report}) + "\n")
 
     # --- Text metrics ---
     print("\nRunning Text Evaluation on Validation Set...")

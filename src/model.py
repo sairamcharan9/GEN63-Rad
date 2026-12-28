@@ -49,6 +49,7 @@ class RadiologyVLM(nn.Module):
         # Load Vision Encoder (frozen)
         print(f"Loading Vision Encoder: {vision_model_id}")
         self.vision_encoder = SiglipVisionModel.from_pretrained(vision_model_id)
+        self.vision_encoder.requires_grad_(False)
         self.image_processor = AutoImageProcessor.from_pretrained(vision_model_id)
         
         # Get dimensions
