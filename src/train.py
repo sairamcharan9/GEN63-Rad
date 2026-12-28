@@ -1,11 +1,24 @@
-
+import json
 import os
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
 from transformers import Trainer, TrainingArguments, AutoTokenizer
 from data import CheXpertPlusDataset
+from metrics import classification_report, print_report
 from model import RadiologyVLM
+
+
+def score_dataset(model, dataset, collate_fn, batch_size):
+    """Classification report over every image of a dataset."""
+    model.eval()
+    scores, labels = [], []
+    for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=collate_fn):
+        logits = model.predict_class(batch['pixel_values'].to(model.classifier.weight.device))
+        scores.append(torch.sigmoid(logits).float().cpu())
+        labels.append(batch['class_labels'])
+    return classification_report(torch.cat(labels).numpy(), torch.cat(scores).numpy(), dataset.label_cols)
+
 
 def train():
     import argparse
@@ -15,7 +28,9 @@ def train():
     parser.add_argument('--output_dir', type=str, default="./results", help="Directory to save results")
     parser.add_argument('--epochs', type=int, default=1, help="Number of epochs")
     parser.add_argument('--batch_size', type=int, default=2, help="Batch size")
-    parser.add_argument('--limit', type=int, default=100, help="Limit dataset size for testing")
+    parser.add_argument('--limit', type=int, default=100, help="Limit the training set; validation always uses every image")
+    parser.add_argument('--text_eval_limit', type=int, default=20,
+                        help="Number of validation images for the slow text metrics (0 = all)")
     args = parser.parse_args()
 
     # Configuration
@@ -71,9 +86,8 @@ def train():
     
     # Limit dataset for testing
     if args.limit:
-        print(f"Limiting datasets to {args.limit} samples for FAST smoke test...")
+        print(f"Limiting the training set to {args.limit} samples...")
         train_dataset = torch.utils.data.Subset(train_dataset, range(min(len(train_dataset), args.limit)))
-        val_dataset = torch.utils.data.Subset(val_dataset, range(min(len(val_dataset), args.limit)))
         
     print(f"Train size: {len(train_dataset)}, Val size: {len(val_dataset)}")
     
@@ -88,12 +102,8 @@ def train():
         attention_mask = torch.stack([item['attention_mask'] for item in batch])
         labels = torch.stack([item['labels'] for item in batch])
         
-        # Handle class labels
-        if 'class_labels' in batch[0] and batch[0]['class_labels'].numel() > 0:
-            class_labels = torch.stack([item['class_labels'] for item in batch])
-        else:
-            class_labels = None
-            
+        class_labels = torch.stack([item['class_labels'] for item in batch])
+        
         # Handle RadGraph annotations (pass as list of strings)
         radgraph_annotations = [item.get('radgraph_annotation', "") for item in batch]
         
@@ -166,16 +176,19 @@ def train():
     tokenizer.save_pretrained(output_path)
     print("Training Complete.")
 
-    # --- Evaluation ---
-    print("\nRunning Evaluation on Validation Set...")
+    # --- Classification on the full validation set ---
+    report = score_dataset(model, val_dataset, collate_fn, BATCH_SIZE)
+    print_report(report)
+    with open(os.path.join(args.output_dir, "val_metrics.jsonl"), "w") as f:
+        f.write(json.dumps({"epoch": EPOCHS, **report}) + "\n")
+
+    # --- Text metrics ---
+    print("\nRunning Text Evaluation on Validation Set...")
     try:
         import nltk
         from nltk.translate.bleu_score import sentence_bleu, SmoothingFunction
         from nltk.translate.meteor_score import meteor_score
         from rouge_score import rouge_scorer
-        from sklearn.metrics import roc_auc_score, f1_score, accuracy_score
-        import numpy as np
-        import json
         
         # Download wordnet for METEOR
         try:
@@ -209,16 +222,11 @@ def train():
         # For METEOR
         meteor_scores = []
         
-        # For Classification
-        all_class_preds = []
-        all_class_labels = []
-        
         # For RadGraph
         radgraph_f1_scores = []
 
-        # Evaluate on a subset (e.g., first 20 samples) to save time
-        eval_limit = 20
-        print(f"Generating reports and predictions for {min(len(val_dataset), eval_limit)} validation samples...")
+        eval_limit = min(args.text_eval_limit or len(val_dataset), len(val_dataset))
+        print(f"Generating reports for {eval_limit} of {len(val_dataset)} validation samples...")
         
         for i, batch in enumerate(val_loader):
             if i >= eval_limit:
@@ -226,7 +234,7 @@ def train():
                 
             pixel_values = batch['pixel_values'].to(model.llm.device)
             
-            # 1. Generation
+            # Generation
             # Use a fixed prompt for evaluation
             prompt = "Generate Findings:"
             prompt_inputs = tokenizer(prompt, return_tensors="pt").to(model.llm.device)
@@ -277,13 +285,6 @@ def train():
                     except Exception as e:
                         print(f"Error processing RadGraph annotation for sample {i}: {e}")
             
-            # 2. Classification
-            if 'class_labels' in batch and batch['class_labels'].numel() > 0:
-                class_logits = model.predict_class(pixel_values)
-                class_probs = torch.sigmoid(class_logits).cpu().numpy()
-                all_class_preds.append(class_probs[0])
-                all_class_labels.append(batch['class_labels'][0].numpy())
-            
             if i < 3: # Print first 3 examples
                 print(f"\n--- Example {i+1} ---")
                 print(f"GT: {true_text[:100]}...")
@@ -301,37 +302,7 @@ def train():
         print(f"BLEU-4:  {bleu4:.4f}")
         print(f"ROUGE-L: {avg_rouge_l:.4f}")
         print(f"METEOR:  {avg_meteor:.4f}")
-        print(f"RadGraph Annotations Used: {len(radgraph_f1_scores)}/{min(len(val_dataset), eval_limit)}")
-        
-        # Compute Classification Metrics
-        if all_class_labels:
-            y_true = np.array(all_class_labels)
-            y_pred = np.array(all_class_preds)
-            
-            print(f"Classification Data Shape: y_true {y_true.shape}, y_pred {y_pred.shape}")
-            
-            # Macro AUC
-            try:
-                # Check if we have at least one positive class to avoid errors
-                if np.sum(y_true) > 0:
-                    auc = roc_auc_score(y_true, y_pred, average='macro')
-                    print(f"Classification AUC (Macro): {auc:.4f}")
-                else:
-                    print("Classification AUC: Skipped (no positive labels in validation set)")
-            except Exception as e:
-                print(f"Classification AUC: Could not compute ({e})")
-                
-            # F1 (threshold 0.5)
-            y_pred_bin = (y_pred > 0.5).astype(int)
-            y_true_int = y_true.astype(int)
-            
-            try:
-                f1 = f1_score(y_true_int, y_pred_bin, average='macro')
-                print(f"Classification F1 (Macro):  {f1:.4f}")
-            except Exception as e:
-                 print(f"Classification F1: Could not compute ({e})")
-        else:
-            print("No classification labels found in validation set.")
+        print(f"RadGraph Annotations Used: {len(radgraph_f1_scores)}/{eval_limit}")
         
     except Exception as e:
         print(f"Evaluation failed: {e}")

@@ -3,10 +3,10 @@ from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
 from src.model import RadiologyVLM
 from src.data import CheXpertPlusDataset
+from src.metrics import classification_report, print_report
+import json
 import os
 import numpy as np
-from sklearn.metrics import roc_auc_score
-import pandas as pd
 
 # Config
 OUTPUT_DIR = "./final_model" 
@@ -17,17 +17,14 @@ VISION_MODEL_ID = "google/siglip-base-patch16-224"
 CHEXLOCALIZE_ROOT = "chexlocalize/chexlocalize/CheXpert"
 CSV_PATH = os.path.join(CHEXLOCALIZE_ROOT, "test_labels.csv")
 IMAGE_ROOT = CHEXLOCALIZE_ROOT
+METRICS_FILE = "test_metrics.json"
 
 def collate_fn(batch):
     pixel_values = torch.stack([item['pixel_values'] for item in batch])
     input_ids = torch.stack([item['input_ids'] for item in batch])
     attention_mask = torch.stack([item['attention_mask'] for item in batch])
     
-    # Handle class labels
-    if 'class_labels' in batch[0] and batch[0]['class_labels'].numel() > 0:
-        class_labels = torch.stack([item['class_labels'] for item in batch])
-    else:
-        class_labels = None
+    class_labels = torch.stack([item['class_labels'] for item in batch])
         
     return {
         'pixel_values': pixel_values,
@@ -77,9 +74,8 @@ def run_evaluation():
             logits = model.predict_class(pixel_values)
             probs = torch.sigmoid(logits).cpu().numpy()
             
-            if class_labels is not None:
-                all_preds.append(probs)
-                all_labels.append(class_labels.numpy())
+            all_preds.append(probs)
+            all_labels.append(class_labels.numpy())
             
             # --- Text Generation (Qualitative Check) ---
             if samples_printed < num_samples_to_print:
@@ -109,38 +105,11 @@ def run_evaluation():
     print("EVALUATION RESULTS")
     print("="*30)
     
-    if all_labels:
-        y_true = np.concatenate(all_labels, axis=0)
-        y_pred = np.concatenate(all_preds, axis=0)
-        
-        print(f"y_true shape: {y_true.shape}")
-        print(f"y_pred shape: {y_pred.shape}")
-        
-        labels = [
-            'Enlarged Cardiomediastinum', 'Cardiomegaly', 'Lung Opacity', 
-            'Lung Lesion', 'Edema', 'Consolidation', 'Pneumonia', 'Atelectasis', 
-            'Pneumothorax', 'Pleural Effusion', 'Pleural Other', 'Fracture', 
-            'Support Devices', 'No Finding'
-        ]
-        
-        aucs = []
-        print("\nPer-Class AUC:")
-        for j, label in enumerate(labels):
-            try:
-                # Check if class has both 0 and 1
-                if len(np.unique(y_true[:, j])) > 1:
-                    auc = roc_auc_score(y_true[:, j], y_pred[:, j])
-                    aucs.append(auc)
-                    print(f"{label}: {auc:.4f}")
-                else:
-                    print(f"{label}: Skipped (Only one class present)")
-            except Exception as e:
-                print(f"{label}: Error ({e})")
-                
-        if aucs:
-            print(f"\nMacro AUC: {np.mean(aucs):.4f}")
-    else:
-        print("No labels found for evaluation.")
+    report = classification_report(np.concatenate(all_labels), np.concatenate(all_preds), dataset.label_cols)
+    print_report(report)
+    with open(METRICS_FILE, "w") as f:
+        json.dump(report, f, indent=2)
+    print(f"Saved to {METRICS_FILE}")
 
 if __name__ == "__main__":
     run_evaluation()
