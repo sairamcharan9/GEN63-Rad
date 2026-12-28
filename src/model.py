@@ -71,6 +71,10 @@ class RadiologyVLM(nn.Module):
         self.num_labels = 14
         self.classifier = nn.Linear(vision_hidden_size, self.num_labels)
         
+        # Weight of positive images per label, set from the training split. Only the loss uses it,
+        # so it is not part of the checkpoint.
+        self.register_buffer("pos_weight", torch.ones(self.num_labels), persistent=False)
+        
         # Loss weights for multitask learning
         self.lm_loss_weight = 0.7
         self.class_loss_weight = 0.2
@@ -178,8 +182,13 @@ class RadiologyVLM(nn.Module):
         
         # Classification loss
         if class_labels is not None and class_labels.shape[-1] == self.num_labels:
-            loss_fct = nn.BCEWithLogitsLoss()
-            class_loss = loss_fct(class_logits, class_labels.float())
+            # NaN marks an unsure label: average over the known ones only
+            known = ~torch.isnan(class_labels)
+            targets = torch.where(known, class_labels, torch.zeros_like(class_labels)).float()
+            losses = F.binary_cross_entropy_with_logits(
+                class_logits, targets, pos_weight=self.pos_weight, reduction="none"
+            )
+            class_loss = (losses * known).sum() / known.sum().clamp(min=1)
             if total_loss is not None:
                 total_loss = total_loss + self.class_loss_weight * class_loss
             else:

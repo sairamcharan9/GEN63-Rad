@@ -11,6 +11,16 @@ from transformers import AutoImageProcessor
 
 VISION_MODEL_ID = "google/siglip-base-patch16-224"
 
+def compute_pos_weight(labels):
+    """Negatives divided by positives, per label column. Unsure labels (NaN) do not count.
+
+    A label without a positive or without a negative image gets weight 1.
+    """
+    positive, negative = (labels == 1).sum(), (labels == 0).sum()
+    weight = (negative / positive).where((positive > 0) & (negative > 0), 1.0)
+    return torch.tensor(weight.values, dtype=torch.float)
+
+
 class CheXpertPlusDataset(Dataset):
     def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image", image_processor=None):
         self.image_root = image_root
@@ -44,21 +54,24 @@ class CheXpertPlusDataset(Dataset):
             print(f"Loading CheXbert labels from {labels_path}...")
             labels_df = pd.read_json(labels_path, lines=True)
             # Merge
-            initial_len = len(self.df)
-            self.df = pd.merge(self.df, labels_df, on=self.path_col, how='left')
-            print(f"Merged labels. Size: {len(self.df)}")
-            
-            # Fill NaNs with 0 (assuming not mentioned = negative)
-            self.df[self.label_cols] = self.df[self.label_cols].fillna(0)
-            # Replace -1 (uncertain) with 0 (negative) for binary classification stability
-            self.df[self.label_cols] = self.df[self.label_cols].replace(-1, 0)
+            self.df = pd.merge(self.df, labels_df, on=self.path_col, how='left', indicator='label_record')
+            has_record = self.df['label_record'] == 'both'
+            print(f"Merged labels. {has_record.sum()} of {len(self.df)} images have a label record.")
+            if not has_record.any():
+                raise ValueError(f"No {self.path_col} in {csv_path} matches one in {labels_path}")
+        else:
+            has_record = pd.Series(True, index=self.df.index)
         
         # Check if labels exist in DF (e.g. for CheXlocalize)
         if not all(col in self.df.columns for col in self.label_cols):
             missing = [col for col in self.label_cols if col not in self.df.columns]
             raise ValueError(f"Label columns missing in {labels_path or csv_path}: {', '.join(missing)}")
-        # Ensure numeric
-        self.df[self.label_cols] = self.df[self.label_cols].fillna(0)
+        # Blank means the report does not mention the condition. Radiologists mostly write down
+        # what they see, so blank counts as negative, as is usual for CheXpert. Without this
+        # nearly no negatives would be left.
+        # -1 (unsure) and images without a label record become NaN: unknown, left out of loss and AUC.
+        labels = self.df[self.label_cols].astype(float).fillna(0).replace(-1, np.nan)
+        self.df[self.label_cols] = labels.where(has_record)
         
         # Filter for rows with Findings (Impression is no longer required)
         if 'section_findings' in self.df.columns:

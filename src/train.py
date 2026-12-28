@@ -4,7 +4,7 @@ os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
 from transformers import Trainer, TrainingArguments, AutoTokenizer
-from data import CheXpertPlusDataset
+from data import CheXpertPlusDataset, compute_pos_weight
 from metrics import classification_report, print_report
 from model import RadiologyVLM
 
@@ -85,7 +85,9 @@ def train():
     )
     
     # Limit dataset for testing
+    train_labels = train_dataset.df[train_dataset.label_cols]
     if args.limit:
+        train_labels = train_labels.iloc[:args.limit]
         print(f"Limiting the training set to {args.limit} samples...")
         train_dataset = torch.utils.data.Subset(train_dataset, range(min(len(train_dataset), args.limit)))
         
@@ -94,6 +96,9 @@ def train():
     # Initialize Model
     print("Initializing Model...")
     model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID)
+    # From the images that are trained on only, never from validation
+    model.pos_weight = compute_pos_weight(train_labels)
+    print("Positive weights:", dict(zip(train_labels.columns, model.pos_weight.tolist())))
     
     # Data Collator
     def collate_fn(batch):
