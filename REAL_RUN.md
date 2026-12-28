@@ -1,8 +1,10 @@
 # Real training and evaluation
 
 No trained weights, X-rays or label files were available when the code was fixed, so **there is no
-real AUC yet**. These steps produce one. The training and test commands are the ones the automated
+real CheXpert AUC yet**. These steps produce one. The training and test commands are the ones the automated
 tests run with a tiny model. The Colab and download steps have not been run.
+
+A first real result on open X-rays that need no application is in `openi/RESULTS.md`.
 
 ## 0. Look for the old run first
 
