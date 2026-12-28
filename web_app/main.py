@@ -98,8 +98,9 @@ def download_checkpoint_from_gcs(checkpoint_name):
     """Download a checkpoint from GCS to local cache."""
     local_path = os.path.join(LOCAL_MODEL_CACHE, checkpoint_name)
     
-    # Check if already cached
-    if os.path.exists(local_path) and os.path.exists(os.path.join(local_path, "projector.pt")):
+    # Check if already cached. The marker is written last, so a broken download is not reused.
+    complete_marker = os.path.join(local_path, ".complete")
+    if os.path.exists(complete_marker):
         print(f"Using cached checkpoint: {local_path}")
         return local_path
     
@@ -122,6 +123,7 @@ def download_checkpoint_from_gcs(checkpoint_name):
                 print(f"  Downloading: {rel_path}")
                 blob.download_to_filename(local_file)
         
+        open(complete_marker, "w").close()
         print(f"Downloaded checkpoint to: {local_path}")
         return local_path
     except Exception as e:
