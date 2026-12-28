@@ -7,12 +7,17 @@ import numpy as np
 import json
 import radgraph
 from radgraph import utils
+from transformers import AutoImageProcessor
+
+VISION_MODEL_ID = "google/siglip-base-patch16-224"
 
 class CheXpertPlusDataset(Dataset):
-    def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image"):
+    def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image", image_processor=None):
         self.image_root = image_root
         self.transform = transform
         self.tokenizer = tokenizer
+        # The same processor as in the web app, so the model sees equal pixels everywhere.
+        self.image_processor = image_processor or AutoImageProcessor.from_pretrained(VISION_MODEL_ID)
         self.max_length = max_length
         self.split = split
         self.mock_images = mock_images
@@ -181,8 +186,7 @@ class CheXpertPlusDataset(Dataset):
         if self.transform:
             pixel_values = self.transform(img)
         else:
-            img = img.resize((224, 224))
-            pixel_values = torch.tensor(np.array(img)).permute(2, 0, 1).float() / 255.0
+            pixel_values = self.image_processor(images=img, return_tensors="pt").pixel_values[0]
 
         # Text handling (Findings ONLY)
         if 'section_findings' in row:

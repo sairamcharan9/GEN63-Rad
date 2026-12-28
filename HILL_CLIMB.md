@@ -13,3 +13,4 @@ A change is kept only if the score rises and nothing that passed before fails.
 | 1 | 1. Score layer lost | `save_components()` writes `classifier.pt`; web app and `inference_test.py` share one loader that stops if a part is missing | 0 | 1 | yes | Both routes give exactly the trained scores |
 | 2 | 2. Raw checkpoint ignored | The loader reads `pytorch_model.bin` with LoRA on, all keys required; the download cache no longer looks for `projector.pt` | 1 | 2 | yes | `/predict` gives the trained scores, and the text output is equal too |
 | 3 | 3. Image-text attention lost | Save and load `cross_modal_attn.pt`; a hook in `generate()` applies the attention to every new word | 2 | 3 | yes | Word-by-word output equals the full pass, for greedy and beam search |
+| 4 | 4. Images scaled differently | `data.py` uses the SigLIP processor by default, so no caller can forget it | 3 | 4 | yes | Training and web app get bit-equal pixels |
