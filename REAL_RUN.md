@@ -1,27 +1,26 @@
 # Real training and evaluation
 
-No trained weights, X-rays or label files were available when the code was fixed, so **there is no
-real CheXpert AUC yet**. These steps produce one. The training and test commands are the ones the automated
-tests run with a tiny model. The Colab and download steps have not been run.
+The two earlier runs never trained the score layer. The only real CheXpert AUC of a trained layer so far is
+0.728 on 127 test images, from a layer trained on open X-rays (`openi/RESULTS.md`). **The full model has
+not been trained on CheXpert with the corrected code.** These steps do that. The training and test commands
+are the ones the automated tests run with a tiny model. The Colab and download steps have not been run.
 
-A first real result on open X-rays that need no application is in `openi/RESULTS.md`.
+## 0. Do not use the old checkpoints for condition scores
 
-## 0. Look for the old run first
+Both old runs are in the bucket `chexpert-data-tonal-griffin-475400-e9`: `results_20251201_010201` (GPT-2)
+and `results_20251208_104705` (BioGPT-Large). Their score layer still holds its random start values:
+it is identical in an early and the last checkpoint, and the optimizer never updated it.
 
-`results_20251201_010201` is a folder in a Google Cloud Storage bucket, not in Drive
-(`web_app/main.py`, `GCS_BUCKET`). Sign in with the account that owned the project and open
-<https://console.cloud.google.com/storage/browser/chexpert-data-tonal-griffin-475400-e9>.
+| Old run | AUC on 127 CheXpert test images |
+|---|---|
+| December 1, 2025 | 0.503 |
+| December 8, 2025 | 0.464 |
 
-If `results_20251201_010201/checkpoint-*/pytorch_model.bin` is there, its score layer can be used:
+That is guessing, so train again. The label file was most likely missing: the old code then only printed
+a warning and skipped the scores. `train.py` now stops instead. Details are in `openi/RESULTS.md`.
 
-```bash
-gcloud auth login
-gcloud storage cp -r "gs://chexpert-data-tonal-griffin-475400-e9/results_20251201_010201/checkpoint-<N>" old_checkpoint
-python inference_test.py --model old_checkpoint
-```
-
-That run was trained with differently scaled images, scored padding and unsure labels as negatives
-(faults 4, 5 and 8). Its AUC would be a real number, but a new training run is still the better one.
+The bucket also has the report table `df_chexpert_plus_240401.csv` and a 33 GB zip of X-rays
+(`chunk4_filtered.zip`, not opened). `report_fixed.json` was not found there; get it in step 1.
 
 ## 1. Get the data
 

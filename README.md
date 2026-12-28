@@ -236,8 +236,14 @@ print(f"Disease Probabilities: {class_probs}")
 
 ## Results
 
-**There is no verified result for the trained model yet.** No training log, weights or predictions
-from the earlier runs were kept. [REAL_RUN.md](REAL_RUN.md) has the commands that produce one.
+**The two earlier training runs never trained the score layer.** Their checkpoints and logs were found in
+the project's bucket. On 127 frontal CheXpert test images their macro AUC is 0.503 (December 1, 2025,
+GPT-2) and 0.464 (December 8, 2025, BioGPT-Large), which is guessing.
+
+A new score layer, trained only on open Indiana University X-rays, reaches 0.728 on the same images. This
+is part of the official test set, so it is not comparable with published results. The reports the model
+writes have not been measured. All figures and how they were made: [openi/RESULTS.md](openi/RESULTS.md).
+[REAL_RUN.md](REAL_RUN.md) has the commands to train the full model on CheXpert.
 
 ### Projected, not measured
 | Metric | Projected |
@@ -250,11 +256,13 @@ from the earlier runs were kept. [REAL_RUN.md](REAL_RUN.md) has the commands tha
 The report and the poster in `documentation/` show an AUC of 0.82 and an F1 of 0.71. Those are
 projected as well.
 
-### Noted during earlier runs, no log kept
-- Before training: BLEU-1 0.0299, BLEU-4 0.0012, ROUGE-L 0.0751, METEOR 0.0256, AUC (Macro) 0.4907,
-  F1 (Macro) 0.0373. The evaluation code of that time used at most 20 images.
-- Training loss on a Colab T4: about 29.31 at epoch 0.85 and 6.75 at epoch 1.70. The code of that time
-  could log the loss up to 8 times too large, see [HILL_CLIMB.md](HILL_CLIMB.md).
+### Training loss of the December 8 run
+From its `trainer_state.json`: 29.31 at epoch 0.85, 6.75 at 1.70, 4.53 at 2.55, 3.65 at 3.39 and 3.00 at
+4.24. The code of that time could log the loss up to 8 times too large, see [HILL_CLIMB.md](HILL_CLIMB.md).
+
+### Noted before training, no log kept
+BLEU-1 0.0299, BLEU-4 0.0012, ROUGE-L 0.0751, METEOR 0.0256, AUC (Macro) 0.4907, F1 (Macro) 0.0373. The
+evaluation code of that time used at most 20 images.
 
 ### Tests
 ```bash
