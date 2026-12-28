@@ -65,3 +65,31 @@ The setting was chosen among 9 on the validation split, whose average uses the c
 
 The full model with BioGPT-Large needs a GPU: `openi/train_full_model_colab.ipynb`. It has not been run on Colab.
 It uses the project settings, so expect its condition scores to be undertrained as well.
+
+# The two old training runs, checked on 2026-12-28
+
+Read from the project's own bucket. The score layer (`classifier`) of each run was compared between
+checkpoints and scored on the frontal CheXpert images there, which have radiologist labels.
+
+**The score layer was never trained in either run.** Its weights are bit-identical in an early and the last
+checkpoint, still lie inside the range of the random start (at most 0.0361), and the saved optimizer
+state has no entry for it. Its AUC is that of guessing.
+
+| Run | Language model | Updates | Checkpoints compared | Largest change of the score layer |
+|---|---|---|---|---|
+| `results_20251201_010201` | GPT-2 | 3375 (9 epochs) | 100 and 3375 | 0 |
+| `results_20251208_104705` | BioGPT-Large | 295 (5 epochs) | 236 and 295 | 0 |
+
+| Score layer | CheXpert validation, 201 images | CheXpert test, 127 images |
+|---|---|---|
+| Old run of December 1 | 0.494 (0.464 to 0.525) | 0.503 (0.465 to 0.542) |
+| Old run of December 8 | 0.448 (0.417 to 0.481) | 0.464 (0.420 to 0.509) |
+| New layer, trained on Open-i only | 0.723 (0.693 to 0.751) | 0.728 (0.693 to 0.760) |
+
+Average AUC over the conditions with at least 10 positive and 10 negative images (9 and 8 of 14), with a 95 %
+bootstrap interval over patients. The old layers got the pixels as in their training (0 to 1), the new one the
+SigLIP processor's. The test split here is the part found in the bucket, not the full official test set,
+so these figures are not comparable with published CheXpert results.
+
+Logged training loss (mostly the text loss): run 1 went from 4.25 (step 10) to 0.83 (step 3370), run 2 from 29.31 (step 50)
+to 3.00 (step 250). Neither log holds an AUC, so nothing supports the 0.82.
