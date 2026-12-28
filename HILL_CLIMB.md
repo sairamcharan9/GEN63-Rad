@@ -37,3 +37,21 @@ download cache, which was changed in round 2 and tested afterwards.
 - **Loss too large (found on the way, not one of the nine).** The Trainer did not divide the loss by
   the accumulation steps: the logged loss was exactly 2 times the mean with 2 steps, so 8 times with
   the 8 steps used on a GPU. `accepts_loss_kwargs = False` corrects it.
+
+## After an independent check
+
+A helper that had not written the code broke 24 things one at a time in a copy. It judged all nine
+faults fixed and found weak spots, corrected here. The score stays 9 of 9.
+
+- **Test 3 was too weak:** pairing beams with the wrong image passed. It now amplifies the image effect.
+- **Test 9 was too weak:** keeping the first or last epoch passed. It now forces the best epoch into the middle.
+- Both breakages now fail. Measured again on the original code: still 0 of 9.
+- **`REAL_RUN.md`:** a crashed real run could have delivered the model of the 50-image trial.
+- **`requirements.txt`:** transformers and peft are pinned to the tested versions.
+- **Web app:** after a failed load the page forgets the old model; an empty download is an error.
+
+Known and left as is: `pos_weight` makes the web app's percentages too high for rare conditions (no
+effect on AUC), and an interrupted training run cannot be resumed.
+
+The work was committed locally on `claude/why-the-radiology-model-failed-gu57`; `fix/hill-climb` points
+to the same commits. It was not pushed after each round, because the app that runs this session pushes.

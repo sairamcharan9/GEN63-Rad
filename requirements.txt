@@ -1,6 +1,6 @@
 torch
-transformers
-peft
+transformers==4.57.0
+peft==0.18.0
 bitsandbytes
 pandas
 pillow

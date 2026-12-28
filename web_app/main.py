@@ -124,6 +124,8 @@ def download_checkpoint_from_gcs(checkpoint_name):
                 print(f"  Downloading: {rel_path}")
                 blob.download_to_filename(local_file)
         
+        if not os.path.exists(os.path.join(local_path, RadiologyVLM.RAW_CHECKPOINT)):
+            RadiologyVLM.check_components(local_path)  # raises if the bucket had no model there
         open(complete_marker, "w").close()
         print(f"Downloaded checkpoint to: {local_path}")
         return local_path

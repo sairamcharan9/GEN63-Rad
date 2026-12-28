@@ -50,6 +50,9 @@ The model simultaneously performs:
 - **Contrastive Alignment**: InfoNCE loss for visual grounding
 - **Combined Loss**: `0.7 * LM + 0.2 * Class + 0.1 * Contrastive`
 
+The class loss counts positive images more, by negatives / positives per label. The scores in the web app
+are therefore good for ranking but are not calibrated probabilities: rare conditions score too high.
+
 ## Features
 
 ### 1. Instruction Tuning
@@ -106,7 +109,7 @@ Predicts probabilities for 14 CheXpert pathologies:
   - RadGraph knowledge graphs (for future enhancement)
 
 ### Data Processing
-1. **Filtering**: Only samples with both Findings and Impression
+1. **Filtering**: Only frontal images whose report has a Findings section
 2. **Labels**: Unsure labels (-1) are masked. Blank labels count as negative, because reports mostly name what is present
 3. **Split**: Official train/validation split; training stops if a patient is in both
 4. **Image Preprocessing**: SigLIP image processor, the same in training and in the web app

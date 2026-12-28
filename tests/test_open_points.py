@@ -82,3 +82,24 @@ def test_logged_loss_is_the_mean_over_accumulated_batches(tmp_path, capsys):
     seen = run_training(make_project(tmp_path, n_valid=2))
     logged = float(re.search(r"'train_loss': ([\d.]+)", capsys.readouterr().out).group(1))
     assert logged == pytest.approx(sum(seen.losses) / len(seen.losses), rel=1e-3)
+
+
+def test_class_weights_use_only_the_images_trained_on(tmp_path):
+    # Of the first 4 rows, Cardiomegaly is positive in 2; of all 8 also in 2 (weight 3).
+    seen = run_training(make_project(tmp_path, n_valid=2), "--limit", "4")
+    assert seen.model.pos_weight[1] == 1
+
+
+def test_a_checkpoint_missing_in_the_bucket_is_an_error(web, monkeypatch, tmp_path):
+    class Client:
+        def bucket(self, name):
+            return self
+
+        def list_blobs(self, prefix):
+            return []
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(web, "get_gcs_client", Client)
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            web.download_checkpoint_from_gcs("checkpoint-8")

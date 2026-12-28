@@ -101,6 +101,9 @@ def test_3_attention_is_saved_and_used_for_every_new_word(trained, web, monkeypa
     for name, value in trained.model.cross_modal_attn.state_dict().items():
         assert torch.equal(web.model.cross_modal_attn.state_dict()[name], value), name
 
+    # The random bridge hardly reacts to the image; amplify it so a wrong image would show.
+    web.model.projector[2].weight.data *= 100
+
     prompt = web.tokenizer("Generate Findings:", return_tensors="pt").input_ids
     pixels = trained.batches[0]["pixel_values"]
     prompts = prompt.repeat(len(pixels), 1)
@@ -125,6 +128,9 @@ def test_3_attention_is_saved_and_used_for_every_new_word(trained, web, monkeypa
     logits = full_pass(beams.sequences, rows)
     picked = F.log_softmax(logits, -1).gather(2, beams.sequences[:, :, None]).sum((1, 2))
     torch.testing.assert_close(beams.sequences_scores, picked, atol=1e-3, rtol=1e-3)
+    other_image = full_pass(beams.sequences, rows.flip(0))
+    wrong = F.log_softmax(other_image, -1).gather(2, beams.sequences[:, :, None]).sum((1, 2))
+    assert (wrong - picked).abs().min() > 0.01, "the check could not notice a wrong image"
 
 
 def test_4_training_and_web_app_see_equal_pixels(web, monkeypatch, tmp_path):
@@ -262,7 +268,7 @@ def test_8_unsure_labels_are_masked_and_classes_weighted(trained):
 
 def test_9_auc_every_epoch_and_best_checkpoint(tmp_path, web, monkeypatch):
     folder = make_project(tmp_path)
-    seen = run_training(folder, "--epochs", "2")
+    run_training(folder, "--epochs", "2")
     log = folder / METRICS_LOG
     assert log.exists(), "validation AUC is not tracked"
     entries = [json.loads(line) for line in log.read_text().splitlines()]
@@ -288,4 +294,17 @@ def test_9_auc_every_epoch_and_best_checkpoint(tmp_path, web, monkeypatch):
         a = torch.load(folder / "results/best_model" / name, weights_only=True)
         b = torch.load(folder / "final_model" / name, weights_only=True)
         assert all(torch.equal(a[k], b[k]) for k in a)
-    assert seen.model is not None
+
+    # With the best epoch in the middle, neither the first nor the last may be kept.
+    import train as train_module
+    score, forced = train_module.score_dataset, iter([0.6, 0.9, 0.7])
+    monkeypatch.setattr(train_module, "score_dataset",
+                        lambda *a, **k: {**score(*a, **k), "macro_auc": next(forced)})
+    run_training(folder, "--epochs", "3")
+    epochs = sorted((folder / "results").glob("checkpoint-*"), key=lambda p: int(p.name[11:]))
+    second, third = [torch.load(p / "pytorch_model.bin", weights_only=True)["classifier.weight"]
+                     for p in epochs[-2:]]
+    assert not torch.equal(second, third)
+    for name in ("results/best_model", "final_model"):
+        kept = torch.load(folder / name / "classifier.pt", weights_only=True)["weight"]
+        assert torch.equal(kept, second), name
