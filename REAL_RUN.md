@@ -19,6 +19,10 @@ it is identical in an early and the last checkpoint, and the optimizer never upd
 That is guessing, so train again. The label file was most likely missing: the old code then only printed
 a warning and skipped the scores. `train.py` now stops instead. Details are in `openi/RESULTS.md`.
 
+The web app cannot show scores from the December 1 run. `web_app/main.py` lines 28 and 32 combine that GPT-2 run
+with BioGPT-Large, and `from_checkpoint()` loads strictly. A tiny GPT-2 checkpoint loaded this way was refused
+(`/load-model` 500, then `/predict` 503). The real checkpoints were not tried. After training, the app loads `final_model`.
+
 The bucket also has the report table `df_chexpert_plus_240401.csv` and a 33 GB zip of X-rays
 (`chunk4_filtered.zip`, not opened). `report_fixed.json` was not found there; get it in step 1.
 
