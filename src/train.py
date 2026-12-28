@@ -65,12 +65,13 @@ def train():
     parser.add_argument('--limit', type=int, default=100, help="Limit the training set; validation always uses every image")
     parser.add_argument('--text_eval_limit', type=int, default=20,
                         help="Number of validation images for the slow text metrics (0 = all)")
+    parser.add_argument('--learning_rate', type=float, default=2e-4, help="Learning rate")
     args = parser.parse_args()
 
     # Configuration
     BATCH_SIZE = args.batch_size
     EPOCHS = args.epochs
-    LEARNING_RATE = 2e-4
+    LEARNING_RATE = args.learning_rate
     IMAGE_ROOT = args.image_root
     CSV_PATH = args.csv_path
     MODEL_ID = "microsoft/BioGPT-Large"

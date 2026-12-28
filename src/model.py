@@ -303,7 +303,7 @@ class RadiologyVLM(nn.Module):
         raw = os.path.join(path, cls.RAW_CHECKPOINT)
         if os.path.exists(raw):
             model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=True)
-            model.load_state_dict(torch.load(raw, map_location="cpu", weights_only=True))
+            model.load_state_dict(torch.load(raw, map_location="cpu", weights_only=True, mmap=True))
             return model.to(device).eval()
         model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=False)
         for name in cls.TRAINED_PARTS:

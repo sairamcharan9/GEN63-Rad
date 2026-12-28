@@ -6,7 +6,17 @@ pandas
 pillow
 scikit-learn
 pycocoevalcap
-# radgraph-benchmark  # Install manually if available, or use custom metric wrapper
+radgraph
+accelerate
+numpy
 nltk
 rouge_score
 sacremoses
+# Web app
+fastapi
+uvicorn
+python-multipart
+google-cloud-storage
+# Tests
+pytest
+httpx

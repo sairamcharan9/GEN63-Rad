@@ -143,7 +143,7 @@ class CheXpertPlusDataset(Dataset):
             print(f"DEBUG: Number of rows with image_exists=True: {num_exists}")
             if num_exists == 0:
                 print("DEBUG: First 5 paths in DF:")
-                print(self.df['path_to_image'].head().tolist())
+                print(self.df[self.path_col].head().tolist())
                 print("DEBUG: Sample of available images:")
                 print(list(available_images)[:5])
             

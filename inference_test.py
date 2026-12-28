@@ -34,10 +34,10 @@ def collate_fn(batch):
         'image_paths': [item['image_path'] for item in batch]
     }
 
-def run_evaluation():
-    print(f"1. Loading trained model from {OUTPUT_DIR}...")
+def run_evaluation(model_path=OUTPUT_DIR):
+    print(f"1. Loading trained model from {model_path}...")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = RadiologyVLM.from_checkpoint(OUTPUT_DIR, MODEL_ID, VISION_MODEL_ID, device)
+    model = RadiologyVLM.from_checkpoint(model_path, MODEL_ID, VISION_MODEL_ID, device)
     
     print("2. Preparing Dataset...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
@@ -112,4 +112,7 @@ def run_evaluation():
     print(f"Saved to {METRICS_FILE}")
 
 if __name__ == "__main__":
-    run_evaluation()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default=OUTPUT_DIR, help="final_model folder or raw training checkpoint")
+    run_evaluation(parser.parse_args().model)
