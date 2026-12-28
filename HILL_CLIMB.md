@@ -23,3 +23,17 @@ assertion changed. Measured again on the original code: still 0 of 9, for the sa
 | 7 | 6. AUC from 20 images | New `src/metrics.py`: AUC and counts per label on the full validation set, undefined labels listed; saved to `val_metrics.jsonl`. `--limit` no longer shortens validation | 6 | 7 | yes | One single-class label no longer hides the AUC of the others |
 | 8 | 8. Unsure labels, no class weights | Unsure and unmatched labels are masked; `pos_weight` = negatives / positives of the images trained on; blank stays negative | 7 | 8 | yes | Masked labels give zero gradient; weights equal the hand-worked 3 and 5 |
 | 9 | 9. Training not tracked | A callback logs the validation AUC after every epoch and keeps the best one in `best_model/`; `final_model/` is that best epoch | 8 | 9 | yes | A two-epoch run writes both, and the kept model repeats its logged AUC |
+
+**Final score: 9 of 9.**
+
+## Outside the score
+
+These have their own tests in `tests/test_open_points.py`. Each failed before its change, except the
+download cache, which was changed in round 2 and tested afterwards.
+
+- **Labels by position (`/evaluate`).** Scores are now paired with labels by name.
+- **Patient overlap.** `data.py` stops if a patient is in more than one split.
+- **Download cache.** A download that broke off is no longer reused.
+- **Loss too large (found on the way, not one of the nine).** The Trainer did not divide the loss by
+  the accumulation steps: the logged loss was exactly 2 times the mean with 2 steps, so 8 times with
+  the 8 steps used on a GPU. `accepts_loss_kwargs = False` corrects it.

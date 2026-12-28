@@ -123,7 +123,7 @@ def run_training(folder, *extra):
     """Run the real train.train() in `folder`; return the model and every batch it saw."""
     import train as train_module
     patch = pytest.MonkeyPatch()
-    seen = SimpleNamespace(folder=folder, model=None, batches=[], training=True)
+    seen = SimpleNamespace(folder=folder, model=None, batches=[], losses=[], training=True)
     try:
         patch.chdir(folder)
         patch.setattr(sys, "argv", ["train.py", "--epochs", "1", "--batch_size", "2", *extra])
@@ -138,7 +138,10 @@ def run_training(folder, *extra):
                 if seen.training:
                     seen.batches.append({key: v.detach().clone() for key, v in k.items()
                                          if isinstance(v, torch.Tensor)})
-                return super().forward(*a, **k)
+                outputs = super().forward(*a, **k)
+                if seen.training:
+                    seen.losses.append(outputs.loss.item())
+                return outputs
 
         patch.setattr(train_module, "RadiologyVLM", Recording)
         torch.manual_seed(1)

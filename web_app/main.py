@@ -15,6 +15,7 @@ from google.cloud import storage
 # Add parent directory to path to import src modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from src.metrics import classification_report
 from src.model import RadiologyVLM
 
 app = FastAPI(title="GEN63-RAD API")
@@ -266,7 +267,6 @@ async def predict(file: UploadFile = File(...)):
 # ===== EVALUATION ENDPOINT =====
 import pandas as pd
 import numpy as np
-from sklearn.metrics import roc_auc_score
 
 CHEXLOCALIZE_ROOT = "chexlocalize/chexlocalize/CheXpert"
 TEST_CSV = os.path.join(CHEXLOCALIZE_ROOT, "test_labels.csv")
@@ -329,15 +329,11 @@ async def evaluate_model(max_samples: int = 100):
                     logits = model.predict_class(pixel_values)
                     probs = torch.sigmoid(logits).cpu().numpy()[0]
                 
-                # Get ground truth labels (handle -1 as 0)
-                labels = []
-                for col in label_cols:
-                    val = row[col]
-                    # Treat uncertain (-1) as negative (0)
-                    labels.append(1.0 if val == 1 else 0.0)
-                
-                all_preds.append(probs[:len(label_cols)])
-                all_labels.append(labels)
+                # Pair labels and scores by name, the file has its own column order.
+                # Blank is negative, unsure (-1) is unknown and left out, as in training.
+                values = [0.0 if pd.isna(row[col]) else float(row[col]) for col in label_cols]
+                all_labels.append([np.nan if value == -1 else value for value in values])
+                all_preds.append([probs[LABELS.index(col)] for col in label_cols])
                 processed += 1
                 
                 if processed % 50 == 0:
@@ -353,25 +349,12 @@ async def evaluate_model(max_samples: int = 100):
             return {"error": "No images could be processed", "model": current_model_name}
         
         # Compute AUC
-        y_true = np.array(all_labels)
-        y_pred = np.array(all_preds)
-        
-        per_class_auc = {}
-        valid_aucs = []
-        
-        for i, label in enumerate(label_cols):
-            try:
-                # Check if both classes present
-                if len(np.unique(y_true[:, i])) > 1:
-                    auc = roc_auc_score(y_true[:, i], y_pred[:, i])
-                    per_class_auc[label] = round(auc, 4)
-                    valid_aucs.append(auc)
-                else:
-                    per_class_auc[label] = "N/A (single class)"
-            except Exception as e:
-                per_class_auc[label] = f"Error: {str(e)}"
-        
-        macro_auc = round(np.mean(valid_aucs), 4) if valid_aucs else 0.0
+        metrics = classification_report(all_labels, all_preds, label_cols)
+        per_class_auc = {
+            label: "N/A (single class)" if values["auc"] is None else round(values["auc"], 4)
+            for label, values in metrics["per_label"].items()
+        }
+        macro_auc = round(metrics["macro_auc"], 4) if metrics["macro_auc"] is not None else 0.0
         
         result = {
             "model": current_model_name,

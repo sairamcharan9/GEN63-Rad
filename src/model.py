@@ -25,6 +25,10 @@ class CrossModalAttention(nn.Module):
 
 
 class RadiologyVLM(nn.Module):
+    # forward() returns a mean loss. Without this the Trainer sees **kwargs, takes the loss as already
+    # divided by the accumulation steps, and logs and backpropagates it that many times too large.
+    accepts_loss_kwargs = False
+
     # Trained parts that are saved as <name>.pt next to the LoRA adapter in llm/.
     TRAINED_PARTS = ("classifier", "projector", "cross_modal_attn")
     # The whole model as the Hugging Face Trainer saves it in checkpoint-<step>/.

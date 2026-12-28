@@ -21,6 +21,20 @@ def compute_pos_weight(labels):
     return torch.tensor(weight.values, dtype=torch.float)
 
 
+def check_patient_overlap(df, path_col):
+    """Raise if a patient is in more than one split: the validation AUC would be too good."""
+    if 'deid_patient_id' in df.columns:
+        patient = df['deid_patient_id']
+    else:
+        patient = df[path_col].str.extract(r'(patient\d+)', expand=False)
+    if patient.isna().any():
+        raise ValueError(f"{patient.isna().sum()} rows have no patient id, so the splits cannot be checked")
+    splits = df.groupby(patient)['split'].nunique()
+    shared = splits[splits > 1].index.tolist()
+    if shared:
+        raise ValueError(f"{len(shared)} patients are in more than one split, e.g. {shared[:3]}")
+
+
 class CheXpertPlusDataset(Dataset):
     def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image", image_processor=None):
         self.image_root = image_root
@@ -95,6 +109,7 @@ class CheXpertPlusDataset(Dataset):
 
         # Filter by Split (Train/Valid)
         if split is not None:
+            check_patient_overlap(self.df, path_col)
             self.df = self.df[self.df['split'] == split]
             print(f"Filtered to '{split}' split: {len(self.df)} samples.")
 
