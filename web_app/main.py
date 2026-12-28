@@ -8,7 +8,6 @@ from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from transformers import AutoTokenizer, AutoImageProcessor
-from peft import PeftModel
 from PIL import Image
 import io
 from google.cloud import storage
@@ -135,33 +134,11 @@ def load_model_from_path(model_path, model_name):
     
     print(f"Loading model from: {model_path}")
     
-    # Initialize base architecture if not done
-    if model is None:
-        model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID, use_lora=False)
-    
-    # Load Projector
-    projector_path = os.path.join(model_path, "projector.pt")
-    if os.path.exists(projector_path):
-        print(f"  Loading projector...")
-        state_dict = torch.load(projector_path, map_location=DEVICE)
-        model.projector.load_state_dict(state_dict)
-    else:
-        print(f"  WARNING: projector.pt not found in {model_path}")
-    
-    # Load LoRA adapter
-    llm_path = os.path.join(model_path, "llm")
-    if os.path.exists(llm_path):
-        print(f"  Loading LoRA adapter...")
-        # Need to reload base LLM if switching adapters
-        if current_model_name is not None:
-            # Reload base model
-            from transformers import AutoModelForCausalLM
-            model.llm = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-        model.llm = PeftModel.from_pretrained(model.llm, llm_path)
-        model.llm.to(DEVICE)
-    
-    model.to(DEVICE)
-    model.eval()
+    # Check first, then drop the old model before loading: two would not fit in memory.
+    # If loading fails, no model is active, so /predict answers 503 instead of false scores.
+    RadiologyVLM.check_components(model_path)
+    model = current_model_name = None
+    model = RadiologyVLM.from_checkpoint(model_path, MODEL_ID, VISION_MODEL_ID, DEVICE)
     
     # Load tokenizer & processor if not done
     if tokenizer is None:

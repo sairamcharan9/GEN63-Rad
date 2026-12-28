@@ -1,7 +1,6 @@
 import torch
 from torch.utils.data import DataLoader
-from transformers import AutoTokenizer, AutoImageProcessor
-from peft import PeftModel
+from transformers import AutoTokenizer
 from src.model import RadiologyVLM
 from src.data import CheXpertPlusDataset
 import os
@@ -39,30 +38,11 @@ def collate_fn(batch):
     }
 
 def run_evaluation():
-    print("1. Initializing Architecture...")
-    model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID, use_lora=False)
-    
-    print(f"2. Loading Trained Weights from {OUTPUT_DIR}...")
-    
-    projector_path = os.path.join(OUTPUT_DIR, "projector.pt")
-    if os.path.exists(projector_path):
-        print("   Loading Projector weights...")
-        model.projector.load_state_dict(torch.load(projector_path))
-    else:
-        print("⚠️ WARNING: Projector weights not found!")
-
-    llm_path = os.path.join(OUTPUT_DIR, "llm")
-    if os.path.exists(llm_path):
-        print("   Loading LoRA Adapter...")
-        model.llm = PeftModel.from_pretrained(model.llm, llm_path)
-    else:
-        print("⚠️ WARNING: LoRA weights not found!")
-
+    print(f"1. Loading trained model from {OUTPUT_DIR}...")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device)
-    model.eval()
+    model = RadiologyVLM.from_checkpoint(OUTPUT_DIR, MODEL_ID, VISION_MODEL_ID, device)
     
-    print("3. Preparing Dataset...")
+    print("2. Preparing Dataset...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -79,7 +59,7 @@ def run_evaluation():
     
     dataloader = DataLoader(dataset, batch_size=8, shuffle=False, collate_fn=collate_fn, num_workers=4)
     
-    print("4. Running Evaluation...")
+    print("3. Running Evaluation...")
     
     all_preds = []
     all_labels = []

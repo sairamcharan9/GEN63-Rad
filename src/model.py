@@ -1,8 +1,10 @@
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer, SiglipVisionModel, AutoImageProcessor
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model
 
 
 class CrossModalAttention(nn.Module):
@@ -23,6 +25,9 @@ class CrossModalAttention(nn.Module):
 
 
 class RadiologyVLM(nn.Module):
+    # Trained parts that are saved as <name>.pt next to the LoRA adapter in llm/.
+    TRAINED_PARTS = ("classifier", "projector")
+
     def __init__(self, model_id="gpt2", vision_model_id="google/siglip-base-patch16-224", use_lora=True):
         super().__init__()
         self.model_id = model_id
@@ -238,3 +243,33 @@ class RadiologyVLM(nn.Module):
             image_embeds_pooled = image_embeds.mean(dim=1)
             class_logits = self.classifier(image_embeds_pooled)
             return class_logits
+
+    def save_components(self, path):
+        """Save every trained part. The frozen vision encoder is the public one, saved for reference."""
+        os.makedirs(path, exist_ok=True)
+        self.llm.save_pretrained(os.path.join(path, "llm"))
+        self.vision_encoder.save_pretrained(os.path.join(path, "vision_encoder"))
+        for name in self.TRAINED_PARTS:
+            torch.save(getattr(self, name).state_dict(), os.path.join(path, f"{name}.pt"))
+
+    @classmethod
+    def check_components(cls, path):
+        """Raise if a trained part is missing: a random one would give plausible but false output."""
+        needed = [f"{name}.pt" for name in cls.TRAINED_PARTS] + ["llm"]
+        missing = [name for name in needed if not os.path.exists(os.path.join(path, name))]
+        if missing:
+            raise FileNotFoundError(
+                f"{path} is not a complete trained model, missing: {', '.join(missing)}. "
+                "Train again, or load the pytorch_model.bin of the training checkpoint."
+            )
+
+    @classmethod
+    def from_checkpoint(cls, path, model_id, vision_model_id, device="cpu"):
+        """Load a trained model, ready for inference."""
+        cls.check_components(path)
+        model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=False)
+        for name in cls.TRAINED_PARTS:
+            state = torch.load(os.path.join(path, f"{name}.pt"), map_location="cpu", weights_only=True)
+            getattr(model, name).load_state_dict(state)
+        model.llm = PeftModel.from_pretrained(model.llm, os.path.join(path, "llm"))
+        return model.to(device).eval()

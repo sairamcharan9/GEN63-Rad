@@ -159,16 +159,8 @@ def train():
     
     # Save Model Components
     output_path = "./final_model"
-    os.makedirs(output_path, exist_ok=True)
-    
-    print("Saving LLM (LoRA)...")
-    model.llm.save_pretrained(os.path.join(output_path, "llm"))
-    
-    print("Saving Vision Encoder...")
-    model.vision_encoder.save_pretrained(os.path.join(output_path, "vision_encoder"))
-    
-    print("Saving Projector...")
-    torch.save(model.projector.state_dict(), os.path.join(output_path, "projector.pt"))
+    print("Saving trained model...")
+    model.save_components(output_path)
     
     print("Saving Tokenizer...")
     tokenizer.save_pretrained(output_path)
