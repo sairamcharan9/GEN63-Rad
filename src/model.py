@@ -104,13 +104,15 @@ class RadiologyVLM(nn.Module):
         if hasattr(self.llm, 'gradient_checkpointing_disable'):
             self.llm.gradient_checkpointing_disable()
 
-    def contrastive_grounding_loss(self, image_embeds, text_embeds, temperature=0.07):
+    def contrastive_grounding_loss(self, image_embeds, text_embeds, text_mask, temperature=0.07):
         """Contrastive loss that aligns text embeddings with source image embeddings.
         This prevents hallucination by ensuring generated text is grounded in the image.
         """
         # Pool embeddings to get single vector per sample
         image_pooled = F.normalize(image_embeds.mean(dim=1), dim=-1)
-        text_pooled = F.normalize(text_embeds.mean(dim=1), dim=-1)
+        # Average over real words only, not over padding
+        text_mask = text_mask.unsqueeze(-1).to(text_embeds.dtype)
+        text_pooled = F.normalize((text_embeds * text_mask).sum(dim=1) / text_mask.sum(dim=1), dim=-1)
         
         # Compute similarity matrix
         logits = torch.matmul(image_pooled, text_pooled.T) / temperature
@@ -186,7 +188,7 @@ class RadiologyVLM(nn.Module):
         # Contrastive grounding loss (anti-hallucination)
         if labels is not None:
             contrastive_loss = self.contrastive_grounding_loss(
-                image_embeds_projected, text_embeds_grounded
+                image_embeds_projected, text_embeds_grounded, attention_mask
             )
             if total_loss is not None:
                 total_loss = total_loss + self.contrastive_loss_weight * contrastive_loss

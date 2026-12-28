@@ -217,14 +217,15 @@ class CheXpertPlusDataset(Dataset):
         
         full_report = f"{prompt}\n{findings}"
 
-        # Tokenize
-        text_inputs = self.tokenizer(
-            full_report,
-            max_length=self.max_length,
-            padding='max_length',
-            truncation=True,
-            return_tensors='pt'
-        )
+        # Tokenize and add an end token, so the model learns where a report stops. A report that
+        # is too long is cut and gets no end token, because it does not end there.
+        token_ids = self.tokenizer(full_report).input_ids + [self.tokenizer.eos_token_id]
+        token_ids = token_ids[:self.max_length]
+        num_padding = self.max_length - len(token_ids)
+        input_ids = torch.tensor(token_ids + [self.tokenizer.pad_token_id] * num_padding)
+        attention_mask = torch.tensor([1] * len(token_ids) + [0] * num_padding)
+        # Mask by position: the padding token can be the end token.
+        text_labels = input_ids.masked_fill(attention_mask == 0, -100)
         
         # Labels
         if self.label_cols:
@@ -234,9 +235,9 @@ class CheXpertPlusDataset(Dataset):
 
         return {
             'pixel_values': pixel_values,
-            'input_ids': text_inputs.input_ids.squeeze(),
-            'attention_mask': text_inputs.attention_mask.squeeze(),
-            'labels': text_inputs.input_ids.squeeze(),
+            'input_ids': input_ids,
+            'attention_mask': attention_mask,
+            'labels': text_labels,
             'report_text': findings, # Return raw findings for evaluation
             'image_path': image_path,
             'class_labels': class_labels,

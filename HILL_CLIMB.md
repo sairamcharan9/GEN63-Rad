@@ -8,9 +8,14 @@ A change is kept only if the score rises and nothing that passed before fails.
 
 **Starting score: 0 of 9.** Each test failed on the original code for the reason its fault describes.
 
+**Test corrected before round 5.** The recorder in `conftest.py` kept storing batches after training
+had ended, so test 5 read calls that other tests had made. It now records only during training. No
+assertion changed. Measured again on the original code: still 0 of 9, for the same reasons.
+
 | Round | Fault | Change | Before | After | Kept | Why |
 |---|---|---|---|---|---|---|
 | 1 | 1. Score layer lost | `save_components()` writes `classifier.pt`; web app and `inference_test.py` share one loader that stops if a part is missing | 0 | 1 | yes | Both routes give exactly the trained scores |
 | 2 | 2. Raw checkpoint ignored | The loader reads `pytorch_model.bin` with LoRA on, all keys required; the download cache no longer looks for `projector.pt` | 1 | 2 | yes | `/predict` gives the trained scores, and the text output is equal too |
 | 3 | 3. Image-text attention lost | Save and load `cross_modal_attn.pt`; a hook in `generate()` applies the attention to every new word | 2 | 3 | yes | Word-by-word output equals the full pass, for greedy and beam search |
 | 4 | 4. Images scaled differently | `data.py` uses the SigLIP processor by default, so no caller can forget it | 3 | 4 | yes | Training and web app get bit-equal pixels |
+| 5 | 5. Padding in the text loss | Add an end token, set padding labels to -100, and leave padding out of the contrastive text average too | 4 | 5 | yes | Changing the padding no longer changes the loss |
