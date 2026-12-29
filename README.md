@@ -193,6 +193,22 @@ python src/train.py --image_root PNG_filtered --limit 50 --epochs 1
 python src/train.py --image_root . --limit 7500 --epochs 5 --batch_size 16
 ```
 
+### Predicted conditions as input (off by default)
+The decoder can get the predicted findings as text, "Conditions: Edema, Fracture.", before the prompt. Without
+`--conditions` the model trains as before.
+```bash
+python openi/condition_errors.py     # real classifier errors on Open-I, needs openi_data
+cd openi_data
+python ../src/train.py --csv_path df_chexpert_plus_240401.csv --image_root . --model_id gpt2 --limit 0 \
+  --epochs 5 --batch_size 8 --conditions matched --condition_file conditions_shared.json --seed 1
+python ../src/measure_conditions.py --model final_model --model_id gpt2 --image_root . --split test \
+  --condition_file conditions_shared.json
+```
+`--conditions` sets the errors put into the training conditions: `true` (none), `uniform` (one rate for all),
+`matched` (each finding's own rate), `permuted` (the same rates, given to other findings) or `predicted` (the
+classifier's own decisions). No model has been trained this way yet. Why it exists, and what it could show:
+[Condition trust novelty verdict](reports/Condition%20trust%20novelty%20verdict.md).
+
 ### Inference
 ```python
 from src.model import RadiologyVLM
@@ -276,7 +292,10 @@ the code works, not how good the model is.
 ```
 AI-chexpert/
 ├── src/
+│   ├── conditions.py        # Predicted conditions as decoder input, and their errors
+│   ├── condition_tests.py   # Copying, trust and F1 measures
 │   ├── data.py              # Dataset implementation
+│   ├── measure_conditions.py # Tests a trained model with changed conditions
 │   ├── metrics.py           # AUC, F1 and counts per label
 │   ├── model.py             # RadiologyVLM architecture, saving and loading
 │   └── train.py             # Training script

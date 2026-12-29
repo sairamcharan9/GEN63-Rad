@@ -133,6 +133,7 @@ def main():
     share, texts = write_all(model, data, sources, names, forced, a.samples, a.batch_size, a.max_new_tokens)
     column = "deid_patient_id" if "deid_patient_id" in data.df else data.path_col
     result = {"mode": mode, "seed": model.condition_config["seed"], "labeler": "keywords, not validated",
+              "rates_in_training": trained.to_dict(), "rates_now": ErrorRates.measure(names, truth, predicted).to_dict(),
               **measures(share, sources, truth, names, forced, trained, data.df[column].values, a.samples)}
     os.makedirs(a.output, exist_ok=True)
     with open(os.path.join(a.output, "reports.jsonl"), "w", encoding="utf-8") as f:

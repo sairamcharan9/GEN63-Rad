@@ -153,6 +153,16 @@ def best_thresholds(labels, scores, min_positive=MIN_POSITIVE):
     return cuts
 
 
+def cuts_for_share(scores, share):
+    """Per finding, the score cut that lists the wanted share of images. None = never listed.
+
+    The cuts of the cross-fitted classifier do not fit the score layer inside the model: that one is trained with
+    class weights, so its scores are higher. Listing equally often makes it behave as in training.
+    """
+    return [None if p <= 0 else 0.0 if p >= 1 else float(np.quantile(np.asarray(scores)[:, c], 1 - p))
+            for c, p in enumerate(share)]
+
+
 def save_cross_fitted(path, names, thresholds, rates, decisions, source):
     """What train.py --condition_file reads. `decisions` maps the image path to its list of 0 and 1."""
     with open(path, "w") as f:

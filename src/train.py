@@ -7,7 +7,7 @@ os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer, Trainer, TrainerCallback, TrainingArguments
-from conditions import MODES, ConditionInput, load_cross_fitted
+from conditions import MODES, ConditionInput, cuts_for_share, load_cross_fitted
 from data import CheXpertPlusDataset, compute_pos_weight
 from metrics import classification_report, print_report
 from model import RadiologyVLM
@@ -190,13 +190,13 @@ def train():
     parser.add_argument('--conditions', choices=MODES, default="none",
                         help="Findings the decoder is told while training (see conditions.py); none is the baseline")
     parser.add_argument('--condition_file', type=str,
-                        help="Cross-fitted decisions, error rates and score cuts, from openi/condition_errors.py")
+                        help="Cross-fitted decisions and error rates, from openi/condition_errors.py")
     parser.add_argument('--condition_dropout', type=float, default=0.3,
                         help="Share of training images whose conditions are withheld")
     parser.add_argument('--seed', type=int, default=42, help="Seed of the training and of the condition errors")
     args = parser.parse_args()
     if args.conditions != "none" and not args.condition_file:
-        parser.error("--conditions needs --condition_file: without the score cuts the model cannot list findings later")
+        parser.error("--conditions needs --condition_file: it says how often each finding is listed")
     if args.resume and not args.backup_dir:
         parser.error("--resume needs --backup_dir")
     if args.time_steps == 1 or args.time_steps < 0:
@@ -237,7 +237,7 @@ def train():
         fitted = load_cross_fitted(args.condition_file)
         conditions = ConditionInput(args.conditions, fitted["names"], fitted["rates"], fitted["decisions"],
                                     args.condition_dropout, args.seed)
-        condition_config = {"mode": args.conditions, "names": fitted["names"], "thresholds": fitted["thresholds"],
+        condition_config = {"mode": args.conditions, "names": fitted["names"], "thresholds": None,
                             "dropout": args.condition_dropout, "seed": args.seed}
     
     # Initialize Training Dataset
@@ -390,6 +390,18 @@ def train():
     # Save Model Components
     output_path = "./final_model"
     tracker.restore_best()
+    if conditions:
+        # List each finding as often as the cross-fitted classifier does, by the scores of this model's own layer
+        few = range(0, len(train_dataset), max(1, len(train_dataset) // 1000))
+        model.eval()
+        scores = torch.cat([torch.sigmoid(model.predict_class(batch['pixel_values'].to(model.classifier.weight.device)))
+                            .float().cpu() for batch in DataLoader(torch.utils.data.Subset(train_dataset, few),
+                                                                   batch_size=BATCH_SIZE, collate_fn=collate_fn)])
+        share = [sum(row[c] for row in fitted["decisions"].values()) / len(fitted["decisions"])
+                 for c in range(len(fitted["names"]))]
+        condition_config["thresholds"] = cuts_for_share(scores.numpy(), share)
+        model.save_condition_config(args.output_dir)
+        model.save_condition_config(tracker.best_path)
     print(f"Saving the model of epoch {tracker.best['epoch']}, "
           f"the best of {tracker.epoch} by validation AUC ({tracker.best['macro_auc']})...")
     model.save_components(output_path)

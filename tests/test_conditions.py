@@ -9,8 +9,8 @@ import torch
 from conftest import LABELS, LLM_ID, VISION_ID, make_project, run_training
 
 import condition_tests as ct
-from conditions import (MODES, ConditionInput, ErrorRates, best_thresholds, flip, load_cross_fitted, prompt_ids,
-                        save_cross_fitted, to_text)
+from conditions import (MODES, ConditionInput, ErrorRates, best_thresholds, cuts_for_share, flip, load_cross_fitted,
+                        prompt_ids, save_cross_fitted, to_text)
 
 NAMES = ["Edema", "Fracture", "Atelectasis", "No Finding"]
 
@@ -89,6 +89,12 @@ def test_thresholds_take_the_best_f1_and_skip_rare_findings():
     assert cuts[0] == .6 and np.isinf(cuts[1])
 
 
+def test_model_cuts_list_each_finding_as_often_as_the_cross_fitted_classifier():
+    scores = np.random.default_rng(0).random((1000, 4)) * [1, .1, 1, 1] + [0, .8, 0, 0]  # the second layer scores high
+    cuts = cuts_for_share(scores, [0.2, 0.3, 0, 1])
+    assert np.allclose([(scores[:, c] >= cuts[c]).mean() for c in (0, 1, 3)], [0.2, 0.3, 1]) and cuts[2] is None
+
+
 def test_measures_on_a_worked_example():
     truth = np.array([[0], [0], [0], [1], [1], [np.nan]])
     listed = np.array([[1], [1], [0], [1], [0], [1]])
@@ -123,8 +129,7 @@ def condition_project(folder):
     rows = [json.loads(line) for line in open(folder / "chexbert_labels/report_fixed.json")]
     decisions = {r["path_to_image"]: [int(n == "Edema") for n in LABELS] for r in rows}
     rates = ErrorRates(LABELS, [0.3] * 14, [0.3] * 14, [5] * 14, [5] * 14)
-    cuts = [0.0 if n == "Fracture" else np.inf for n in LABELS]  # later lists Fracture on every image
-    save_cross_fitted(folder / "fitted.json", LABELS, cuts, rates, decisions, "made up")
+    save_cross_fitted(folder / "fitted.json", LABELS, [0.5] * 14, rates, decisions, "made up")
     return folder
 
 
@@ -175,13 +180,13 @@ def test_a_loaded_model_still_uses_its_conditions(conditioned, folder, monkeypat
     assert model.condition_config == conditioned.model.condition_config
     pixels, seen = torch.randn(2, 3, 224, 224), []
     listed = model.predict_conditions(pixels)
-    assert [LABELS[i] for i in listed[0].nonzero()[:, 0]] == ["Fracture"]
+    assert [LABELS[i] for i in listed[0].nonzero()[:, 0]] == ["Edema"]
     monkeypatch.setattr(model, "generate", lambda p, input_ids, **k: seen.append(model.tokenizer.decode(
         input_ids[0], skip_special_tokens=True).replace(" ", "")) or input_ids)
     model.write_report(pixels[:1])
     model.write_report(pixels[:1], listed=None)
-    model.write_report(pixels[:1], listed=ct.force(listed[:1].numpy(), LABELS.index("Edema"), 1).tolist())
-    assert [s.split("Generate")[0].strip() for s in seen] == ["Conditions:Fracture.", "", "Conditions:Edema,Fracture."]
+    model.write_report(pixels[:1], listed=ct.force(listed[:1].numpy(), LABELS.index("Fracture"), 1).tolist())
+    assert [s.split("Generate")[0].strip() for s in seen] == ["Conditions:Edema.", "", "Conditions:Edema,Fracture."]
 
 
 def test_the_image_reaches_the_decoder(conditioned):

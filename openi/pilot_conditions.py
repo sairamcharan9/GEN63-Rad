@@ -29,7 +29,7 @@ import torch.nn.functional as F
 from sklearn.model_selection import GroupKFold
 
 from condition_errors import cross_fit, fit_scores, load, macro_auc, same_rate_thresholds
-from condition_tests import KEYWORDS, finding_f1, following, force, keyword_labels, overshoot, text_gain
+from condition_tests import KEYWORDS, bootstrap, rate, finding_f1, following, force, keyword_labels, overshoot, text_gain
 from conditions import ErrorRates, best_thresholds, flip
 
 NAMES, FOLDS, OUT = list(KEYWORDS), 5, os.path.join(ROOT, 'pilot')
@@ -243,6 +243,16 @@ def summary(arms, sizes, seeds):
                                'gain': gain[i], 'on': r['on'][i], 'off': r['off'][i],
                                'deserved': earned[i], 'smallest_cell': cell[i], 'prevalence': prevalence[i]}
                               for i, c in enumerate(COMMON)]
+                # Real errors against random ones, and what the condition itself adds, with intervals over patients
+                real, random = ((a[f'listed_{s}'] == 1) & (y == 0) for s in ('shared', 'injected'))
+                with_, without = a['p_shared'], a['p_withheld']
+                for name, f in (
+                        ('real wrong conditions: written with - without', lambda r: rate(with_[r], real[r]) - rate(without[r], real[r])),
+                        ('written: real - random wrong conditions', lambda r: rate(with_[r], real[r]) - rate(a['p_injected'][r], random[r])),
+                        ('caused: real - random wrong conditions', lambda r: rate(with_[r], real[r]) - rate(without[r], real[r])
+                         - rate(a['p_injected'][r], random[r]) + rate(without[r], random[r]))):
+                    low, high = bootstrap(patients, f, 300)
+                    print(f'{arm} {size or "all"}: {name}: {f(np.arange(len(y))):.3f} ({low:.3f} to {high:.3f})')
                 for source in ('injected', 'shared', 'separate'):
                     listed = a[f'listed_{source}']
                     fo = following(a[f'p_{source}'], a['p_withheld'], listed, y)

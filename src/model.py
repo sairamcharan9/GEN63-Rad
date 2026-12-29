@@ -86,7 +86,7 @@ class RadiologyVLM(nn.Module):
         self.register_buffer("pos_weight", torch.ones(self.num_labels), persistent=False)
         
         # None: baseline, the decoder gets image and prompt only. Otherwise a dict with `mode`, `names` and
-        # `thresholds` (one score cut per finding, None = never listed); see conditions.py.
+        # `thresholds` (one score cut per finding, None = never listed), which train.py sets at the end; see conditions.py.
         self.condition_config = None
         
         # Loss weights for multitask learning
@@ -292,9 +292,11 @@ class RadiologyVLM(nn.Module):
         return counts
 
     def predict_conditions(self, pixel_values):
-        """Findings the score layer lists, 0 or 1, with the cuts the model was trained with."""
+        """Findings the score layer lists, 0 or 1, with the cuts that train.py set."""
         if self.condition_config is None:
             raise ValueError("This model was trained without conditions")
+        if self.condition_config["thresholds"] is None:
+            raise ValueError("The score cuts are set at the end of training; this checkpoint is from before that")
         cuts = [float("inf") if t is None else t for t in self.condition_config["thresholds"]]
         scores = torch.sigmoid(self.predict_class(pixel_values))
         return (scores >= torch.tensor(cuts, device=scores.device)).int()
