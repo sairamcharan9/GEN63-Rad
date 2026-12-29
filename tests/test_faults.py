@@ -158,13 +158,15 @@ def test_5_padding_is_not_scored_but_end_token_is(trained):
     for batch in trained.batches:
         for ids, mask, labels in zip(batch["input_ids"], batch["attention_mask"], batch["labels"]):
             length = int(mask.sum())
-            assert length < len(ids), "the made-up reports must need padding"
             assert (labels[mask == 0] == -100).all()
             assert ids[length - 1] == end and labels[length - 1] == end
             assert ids[length - 2] != end
 
     # What stands in the padding must not change any part of the loss.
+    # Batches are cut to their longest report, so add padding by hand.
     batch = {k: v.clone() for k, v in trained.batches[0].items()}
+    for key, value in (("input_ids", end), ("attention_mask", 0), ("labels", -100)):
+        batch[key] = F.pad(batch[key], (0, 5), value=value)
     with torch.no_grad():
         before = trained.model(**batch).loss
         batch["input_ids"][batch["attention_mask"] == 0] = 7

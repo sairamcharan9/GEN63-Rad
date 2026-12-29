@@ -59,12 +59,14 @@ The setting was chosen among 9 on the validation split, whose average uses the c
 ## What it says
 
 - The fixed scoring path learns: it beats never-trained layers and the shuffled-label control.
-- The project's learning rate and epochs leave the score layer undertrained on this data set. In
-  `train.py` it shares its rate with the language model, so it needs its own, higher rate.
+- The old learning rate and epochs left the score layer undertrained on this data set. `train.py` now gives it
+  its own rate, 0.003 with weight decay 0.1. With 5 epochs and 32 images per update, as in the notebook, the
+  validation AUC over three seeds is 0.694 to 0.701, against 0.588 to 0.646 with the old rate of 2e-4. This
+  was measured on the score layer alone, not in a run of the full model.
 - Lung Lesion is close to chance. The encoder is a general one and was not adapted to X-rays.
 
-The full model with BioGPT-Large needs a GPU: `openi/train_full_model_colab.ipynb`. It has not been run on Colab.
-It uses the project settings, so expect its condition scores to be undertrained as well.
+The full model with BioGPT-Large needs a GPU: `openi/train_full_model_colab.ipynb`. Its short trial has
+passed on Colab, the full training has not been run.
 
 # The two old training runs, checked on 2026-12-28
 

@@ -87,8 +87,8 @@ print(len(need), "images")
 
 Try 50 images first. It prints `train_samples_per_second`; the real run needs about
 7500 x epochs / that number / 3600 hours, plus validation. If that is close to 12, use fewer epochs or a paid
-runtime, because an interrupted run cannot be resumed. The loop copies the best epoch to Drive every 5 minutes, so
-a lost session does not lose everything.
+runtime. `--time_steps 6` on the full settings gives a better estimate without saving a model. Every epoch is backed
+up to Drive, and running the same command again goes on after the last finished one.
 
 ```bash
 !python src/train.py --image_root PNG_filtered --limit 50 --epochs 1 --batch_size 2 --output_dir results_smoke
@@ -97,11 +97,9 @@ a lost session does not lose everything.
 set -o pipefail
 rm -rf final_model   # it holds the 50-image model
 OUT=/content/drive/MyDrive/gen63/run1 && mkdir -p "$OUT"
-( while sleep 300; do cp -r results/best_model results/val_metrics.jsonl "$OUT/"; done ) 2>/dev/null &
-COPY=$!
-python src/train.py --image_root PNG_filtered --limit 7500 --epochs 5 --batch_size 8 --output_dir results 2>&1 | tee train_log.txt \
-  && cp -r final_model results/val_metrics.jsonl train_log.txt "$OUT/" || echo "TRAINING FAILED, see train_log.txt"
-kill $COPY
+python src/train.py --image_root PNG_filtered --limit 7500 --epochs 5 --batch_size 8 --output_dir results \
+  --backup_dir "$OUT/backup" --resume 2>&1 | tee -a "$OUT/train_log.txt" \
+  && cp -r final_model results/val_metrics.jsonl "$OUT/" || echo "TRAINING FAILED, see train_log.txt"
 ```
 
 `%%bash` has to be the first line of its own cell. If the GPU runs out of memory, use `--batch_size 4`.

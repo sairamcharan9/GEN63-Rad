@@ -51,7 +51,8 @@ faults fixed and found weak spots, corrected here. The score stays 9 of 9.
 - **Web app:** after a failed load the page forgets the old model; an empty download is an error.
 
 Known and left as is: `pos_weight` makes the web app's percentages too high for rare conditions (no
-effect on AUC), and an interrupted training run cannot be resumed.
+effect on AUC). An interrupted training run can now be resumed with
+`--backup_dir` and `--resume`.
 
 The work was committed locally on `claude/why-the-radiology-model-failed-gu57`; `fix/hill-climb` points
 to the same commits. It was not pushed after each round, because the app that runs this session pushes.

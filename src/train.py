@@ -1,5 +1,8 @@
 import json
 import os
+import re
+import shutil
+import time
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
@@ -53,6 +56,116 @@ class ValidationTracker(TrainerCallback):
     def restore_best(self):
         self.model.load_state_dict(self.best_state, strict=False)
 
+    def resume(self, progress, log):
+        """Continue from what BackupCallback saved, including the best model so far."""
+        self.epoch, self.best, self.best_state = progress["epoch"], progress["best"], progress["best_state"]
+        with open(self.log_path, "w") as f:
+            f.write(log)
+        self.restore_best()  # the Trainer loads the latest weights over it afterwards
+        self.model.save_components(self.best_path)
+
+
+class BackupCallback(TrainerCallback):
+    """After every epoch, copy what is needed to go on to a safe place, such as Google Drive.
+
+    The frozen weights are left out, because they are the public ones: a full checkpoint of
+    BioGPT-Large has several GB. The two newest backups are kept, in case the last one is cut off.
+    """
+    PROGRESS = "progress.pt"
+
+    def __init__(self, model, tracker, backup_dir, settings):
+        self.model, self.tracker, self.backup_dir, self.settings = model, tracker, backup_dir, settings
+        os.makedirs(backup_dir, exist_ok=True)
+
+    @staticmethod
+    def find(backup_dir):
+        """Backup folders, newest first."""
+        names = [n for n in os.listdir(backup_dir) if re.fullmatch(r"backup-\d+", n)]
+        return [os.path.join(backup_dir, n) for n in sorted(names, key=lambda n: -int(n[7:]))]
+
+    def on_save(self, args, state, control, **kwargs):
+        checkpoint = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+        target = os.path.join(self.backup_dir, f"backup-{state.global_step}")
+        partial = target + ".partial"
+        for folder in (partial, target):
+            shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(checkpoint, partial, ignore=shutil.ignore_patterns(RadiologyVLM.RAW_CHECKPOINT))
+        shutil.copy(self.tracker.log_path, partial)
+        weights = {name: p.detach().cpu() for name, p in self.model.named_parameters() if p.requires_grad}
+        torch.save({"weights": weights, "epoch": self.tracker.epoch, "best": self.tracker.best,
+                    "best_state": self.tracker.best_state, "settings": self.settings},
+                   os.path.join(partial, self.PROGRESS))
+        os.rename(partial, target)
+        for old in self.find(self.backup_dir)[2:]:
+            shutil.rmtree(old, ignore_errors=True)
+        print(f"Backup of epoch {self.tracker.epoch} saved to {target}")
+
+    def restore(self):
+        """Folder of the newest readable backup, or None. Raises if it was made with other settings."""
+        for folder in self.find(self.backup_dir):
+            try:
+                progress = torch.load(os.path.join(folder, self.PROGRESS), map_location="cpu", weights_only=True)
+                torch.load(os.path.join(folder, "optimizer.pt"), map_location="cpu", weights_only=True)
+                with open(os.path.join(folder, "trainer_state.json")) as f:
+                    json.load(f)
+                with open(os.path.join(folder, os.path.basename(self.tracker.log_path))) as f:
+                    log = f.read()
+            except Exception as e:
+                print(f"Backup {folder} cannot be read, trying an older one: {e}")
+                continue
+            if progress["settings"] != self.settings:
+                raise ValueError(f"{folder} was made with other settings: {progress['settings']}, now "
+                                 f"{self.settings}. Use the same settings or another --backup_dir.")
+            self.tracker.resume(progress, log)
+            print(f"Resuming after epoch {self.tracker.epoch} from {folder}")
+            return folder
+        print(f"No usable backup in {self.backup_dir}, starting from the beginning.")
+        return None
+
+
+class StepTimer(TrainerCallback):
+    """Time of each update. The first one is left out of the average, because it includes warming up."""
+    def __init__(self):
+        self.ends = []
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        self.ends.append(time.perf_counter())
+
+    def seconds_per_update(self):
+        return (self.ends[-1] - self.ends[0]) / (len(self.ends) - 1)
+
+
+class RadiologyTrainer(Trainer):
+    """Trainer with an own learning rate for the score layer, able to resume from a small backup."""
+    # Weight decay of the score layer, tuned together with its rate (openi/RESULTS.md)
+    CLASSIFIER_WEIGHT_DECAY = 0.1
+
+    def __init__(self, *args, classifier_learning_rate, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.classifier_learning_rate = classifier_learning_rate
+
+    def create_optimizer(self):
+        if self.optimizer is None:
+            score_layer = list(self.model.classifier.parameters())
+            ids = {id(p) for p in score_layer}
+            others = [p for p in self.model.parameters() if p.requires_grad and id(p) not in ids]
+            cls, options = self.get_optimizer_cls_and_kwargs(self.args, self.model)
+            self.optimizer = cls([
+                {"params": others, "weight_decay": self.args.weight_decay},
+                {"params": score_layer, "lr": self.classifier_learning_rate,
+                 "weight_decay": self.CLASSIFIER_WEIGHT_DECAY},
+            ], **options)
+        return self.optimizer
+
+    def _load_from_checkpoint(self, resume_from_checkpoint, model=None):
+        progress = torch.load(os.path.join(resume_from_checkpoint, BackupCallback.PROGRESS),
+                              map_location="cpu", weights_only=True)
+        unknown = self.model.load_state_dict(progress["weights"], strict=False).unexpected_keys
+        if unknown:
+            raise ValueError(f"The backup does not fit this model: {unknown[:3]}")
+
 
 def train():
     import argparse
@@ -65,8 +178,18 @@ def train():
     parser.add_argument('--limit', type=int, default=100, help="Limit the training set; validation always uses every image")
     parser.add_argument('--text_eval_limit', type=int, default=20,
                         help="Number of validation images for the slow text metrics (0 = all)")
-    parser.add_argument('--learning_rate', type=float, default=2e-4, help="Learning rate")
+    parser.add_argument('--learning_rate', type=float, default=2e-4, help="Learning rate of the text side")
+    parser.add_argument('--classifier_learning_rate', type=float, default=3e-3,
+                        help="Learning rate of the score layer")
+    parser.add_argument('--backup_dir', type=str, help="Save what is needed to go on here after every epoch")
+    parser.add_argument('--resume', action='store_true', help="Go on from the newest backup in --backup_dir, if any")
+    parser.add_argument('--time_steps', type=int, default=0,
+                        help="Only time this many updates, print how long the full run takes, and save no model")
     args = parser.parse_args()
+    if args.resume and not args.backup_dir:
+        parser.error("--resume needs --backup_dir")
+    if args.time_steps == 1 or args.time_steps < 0:
+        parser.error("--time_steps needs at least 2, because the first update is not counted")
 
     # Configuration
     BATCH_SIZE = args.batch_size
@@ -137,10 +260,13 @@ def train():
     
     # Data Collator
     def collate_fn(batch):
+        # Cut the padding after the longest report of the batch. It is masked everywhere, so this
+        # changes the time and memory only, not the loss.
+        longest = max(int(item['attention_mask'].sum()) for item in batch)
         pixel_values = torch.stack([item['pixel_values'] for item in batch])
-        input_ids = torch.stack([item['input_ids'] for item in batch])
-        attention_mask = torch.stack([item['attention_mask'] for item in batch])
-        labels = torch.stack([item['labels'] for item in batch])
+        input_ids = torch.stack([item['input_ids'][:longest] for item in batch])
+        attention_mask = torch.stack([item['attention_mask'][:longest] for item in batch])
+        labels = torch.stack([item['labels'][:longest] for item in batch])
         
         class_labels = torch.stack([item['class_labels'] for item in batch])
         
@@ -168,6 +294,7 @@ def train():
         output_dir=args.output_dir,
         per_device_train_batch_size=BATCH_SIZE,
         num_train_epochs=EPOCHS,
+        max_steps=args.time_steps or -1,
         learning_rate=LEARNING_RATE,
         # Speed optimizations (GPU only for some)
         gradient_accumulation_steps=8 if has_cuda else 2,  # Lower for CPU testing
@@ -186,7 +313,7 @@ def train():
         # Evaluation/Checkpointing
         # NOTE: Disabled Trainer's eval (causes DynamicCache error). Using manual eval instead.
         eval_strategy="no",
-        save_strategy="epoch",
+        save_strategy="no" if args.time_steps else "epoch",
         load_best_model_at_end=False,  # Requires eval_strategy enabled
         # Additional speedups
         optim="adamw_torch_fused" if has_cuda else "adamw_torch",
@@ -195,19 +322,40 @@ def train():
     def compute_metrics(eval_pred):
         return {"dummy_metric": 0.0}
 
-    trainer = Trainer(
+    trainer = RadiologyTrainer(
         model=model,
         args=training_args,
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
         data_collator=collate_fn,
-        compute_metrics=compute_metrics
+        compute_metrics=compute_metrics,
+        classifier_learning_rate=args.classifier_learning_rate
     )
+    if args.time_steps:
+        timer = StepTimer()
+        trainer.add_callback(timer)
+        trainer.train()
+        batches = -(-len(train_dataset) // BATCH_SIZE)
+        updates = -(-batches // training_args.gradient_accumulation_steps) * EPOCHS
+        seconds = timer.seconds_per_update()
+        print(f"\nTIMING: {seconds:.1f} seconds per update over {len(timer.ends) - 1} updates. "
+              f"{updates} updates take about {seconds * updates / 3600:.1f} hours, "
+              "plus validation and writing the reports.")
+        return
     tracker = ValidationTracker(model, val_dataset, collate_fn, BATCH_SIZE, args.output_dir)
     trainer.add_callback(tracker)
+    resume_from = None
+    if args.backup_dir:
+        settings = {name: getattr(args, name) for name in
+                    ("epochs", "batch_size", "limit", "learning_rate", "classifier_learning_rate")}
+        settings["train_images"] = len(train_dataset)
+        backup = BackupCallback(model, tracker, args.backup_dir, settings)
+        trainer.add_callback(backup)
+        if args.resume:
+            resume_from = backup.restore()
     
     print(f"Starting Training on device: {training_args.device}...")
-    trainer.train()
+    trainer.train(resume_from_checkpoint=resume_from)
     
     # Save Model Components
     output_path = "./final_model"
@@ -266,6 +414,7 @@ def train():
         eval_limit = min(args.text_eval_limit or len(val_dataset), len(val_dataset))
         print(f"Generating reports for {eval_limit} of {len(val_dataset)} validation samples...")
         
+        started = time.perf_counter()
         for i, batch in enumerate(val_loader):
             if i >= eval_limit:
                 break
@@ -328,6 +477,8 @@ def train():
                 print(f"GT: {true_text[:100]}...")
                 print(f"Pred: {generated_text[:100]}...")
         
+        print(f"Wrote {len(hyps)} reports in {time.perf_counter() - started:.0f} seconds.")
+
         # Compute Text Metrics
         smooth = SmoothingFunction().method1
         bleu1 = nltk.translate.bleu_score.corpus_bleu(refs, hyps, weights=(1, 0, 0, 0), smoothing_function=smooth)
