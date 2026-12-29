@@ -1,3 +1,4 @@
+import json
 import os
 
 import torch
@@ -5,6 +6,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer, SiglipVisionModel, AutoImageProcessor
 from peft import LoraConfig, PeftModel, get_peft_model
+
+from conditions import prompt_ids, to_text
 
 
 class CrossModalAttention(nn.Module):
@@ -33,6 +36,8 @@ class RadiologyVLM(nn.Module):
     TRAINED_PARTS = ("classifier", "projector", "cross_modal_attn")
     # The whole model as the Hugging Face Trainer saves it in checkpoint-<step>/.
     RAW_CHECKPOINT = "pytorch_model.bin"
+    # How the model was trained to use conditions. A model without this file is the baseline.
+    CONDITION_FILE = "conditions.json"
 
     def __init__(self, model_id="gpt2", vision_model_id="google/siglip-base-patch16-224", use_lora=True):
         super().__init__()
@@ -79,6 +84,10 @@ class RadiologyVLM(nn.Module):
         # Weight of positive images per label, set from the training split. Only the loss uses it,
         # so it is not part of the checkpoint.
         self.register_buffer("pos_weight", torch.ones(self.num_labels), persistent=False)
+        
+        # None: baseline, the decoder gets image and prompt only. Otherwise a dict with `mode`, `names` and
+        # `thresholds` (one score cut per finding, None = never listed); see conditions.py.
+        self.condition_config = None
         
         # Loss weights for multitask learning
         self.lm_loss_weight = 0.7
@@ -202,7 +211,7 @@ class RadiologyVLM(nn.Module):
         # Contrastive grounding loss (anti-hallucination)
         if labels is not None:
             contrastive_loss = self.contrastive_grounding_loss(
-                image_embeds_projected, text_embeds_grounded, attention_mask
+                image_embeds_projected, text_embeds_grounded, attention_mask * (labels != -100)
             )
             if total_loss is not None:
                 total_loss = total_loss + self.contrastive_loss_weight * contrastive_loss
@@ -272,6 +281,56 @@ class RadiologyVLM(nn.Module):
             class_logits = self.classifier(image_embeds_pooled)
             return class_logits
 
+    def trainable_counts(self):
+        """Trained weights per part. Raises if a part has none, which training would not report by itself."""
+        parts = {name: getattr(self, name) for name in self.TRAINED_PARTS}
+        parts["llm"] = self.llm
+        counts = {name: sum(p.numel() for p in part.parameters() if p.requires_grad) for name, part in parts.items()}
+        idle = [name for name, count in counts.items() if count == 0]
+        if idle:
+            raise RuntimeError(f"These parts would not be trained: {', '.join(idle)}")
+        return counts
+
+    def predict_conditions(self, pixel_values):
+        """Findings the score layer lists, 0 or 1, with the cuts the model was trained with."""
+        if self.condition_config is None:
+            raise ValueError("This model was trained without conditions")
+        cuts = [float("inf") if t is None else t for t in self.condition_config["thresholds"]]
+        scores = torch.sigmoid(self.predict_class(pixel_values))
+        return (scores >= torch.tensor(cuts, device=scores.device)).int()
+
+    def write_report(self, pixel_values, prompt="Generate Findings:", listed="predicted", samples=0, **kwargs):
+        """Report text for each image.
+
+        `listed` says which findings the decoder is told: "predicted" for the model's own, None to withhold them, or
+        0/1 rows to set them, for example to flip one. The baseline model takes no conditions and ignores "predicted".
+
+        With `samples`, each image gets a list of that many reports, drawn at temperature 1 without any decoding
+        penalty. Only then is the share of reports that state a finding the probability the model gives it.
+        """
+        if self.condition_config is None:
+            if listed is not None and not isinstance(listed, str):
+                raise ValueError("This model was trained without conditions, so it cannot be given any")
+            listed = None
+        elif isinstance(listed, str):
+            listed = self.predict_conditions(pixel_values).tolist()
+        if samples:
+            kwargs = {**kwargs, "do_sample": True, "temperature": 1.0, "top_k": 0, "top_p": 1.0, "num_beams": 1,
+                      "no_repeat_ngram_size": 0, "repetition_penalty": 1.0, "length_penalty": 1.0,
+                      "early_stopping": False, "num_return_sequences": samples}
+        ids = [prompt_ids(self.tokenizer, prompt, None if listed is None else
+                          to_text(listed[i], self.condition_config["names"]))[0] for i in range(len(pixel_values))]
+        reports = [None] * len(ids)
+        # Inputs of equal length run together, so no padding is needed
+        for length in {len(row) for row in ids}:
+            rows = [i for i, row in enumerate(ids) if len(row) == length]
+            out = self.generate(pixel_values[rows], input_ids=torch.tensor([ids[i] for i in rows],
+                                                                           device=pixel_values.device), **kwargs)
+            texts = self.tokenizer.batch_decode(out, skip_special_tokens=True)
+            for place, i in enumerate(rows):
+                reports[i] = texts[place * samples:(place + 1) * samples] if samples else texts[place]
+        return reports
+
     def save_components(self, path):
         """Save every trained part. The frozen vision encoder is the public one, saved for reference."""
         os.makedirs(path, exist_ok=True)
@@ -279,6 +338,24 @@ class RadiologyVLM(nn.Module):
         self.vision_encoder.save_pretrained(os.path.join(path, "vision_encoder"))
         for name in self.TRAINED_PARTS:
             torch.save(getattr(self, name).state_dict(), os.path.join(path, f"{name}.pt"))
+        self.save_condition_config(path)
+
+    def save_condition_config(self, path):
+        file = os.path.join(path, self.CONDITION_FILE)
+        if self.condition_config is not None:
+            with open(file, "w") as f:
+                json.dump(self.condition_config, f)
+        elif os.path.exists(file):
+            os.remove(file)  # left by an earlier model in the same folder
+
+    def load_condition_config(self, path):
+        """From the model folder, or from the one above for a raw checkpoint-<step>/ folder."""
+        for folder in (path, os.path.dirname(os.path.abspath(path))):
+            file = os.path.join(folder, self.CONDITION_FILE)
+            if os.path.exists(file):
+                with open(file) as f:
+                    self.condition_config = json.load(f)
+                return
 
     @classmethod
     def check_components(cls, path):
@@ -304,10 +381,12 @@ class RadiologyVLM(nn.Module):
         if os.path.exists(raw):
             model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=True)
             model.load_state_dict(torch.load(raw, map_location="cpu", weights_only=True, mmap=True))
+            model.load_condition_config(path)
             return model.to(device).eval()
         model = cls(model_id=model_id, vision_model_id=vision_model_id, use_lora=False)
         for name in cls.TRAINED_PARTS:
             state = torch.load(os.path.join(path, f"{name}.pt"), map_location="cpu", weights_only=True)
             getattr(model, name).load_state_dict(state)
         model.llm = PeftModel.from_pretrained(model.llm, os.path.join(path, "llm"))
+        model.load_condition_config(path)
         return model.to(device).eval()

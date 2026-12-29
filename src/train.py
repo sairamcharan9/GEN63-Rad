@@ -7,6 +7,7 @@ os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import torch
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer, Trainer, TrainerCallback, TrainingArguments
+from conditions import MODES, ConditionInput, load_cross_fitted
 from data import CheXpertPlusDataset, compute_pos_weight
 from metrics import classification_report, print_report
 from model import RadiologyVLM
@@ -185,7 +186,17 @@ def train():
     parser.add_argument('--resume', action='store_true', help="Go on from the newest backup in --backup_dir, if any")
     parser.add_argument('--time_steps', type=int, default=0,
                         help="Only time this many updates, print how long the full run takes, and save no model")
+    parser.add_argument('--model_id', type=str, default="microsoft/BioGPT-Large", help="Language model, e.g. gpt2")
+    parser.add_argument('--conditions', choices=MODES, default="none",
+                        help="Findings the decoder is told while training (see conditions.py); none is the baseline")
+    parser.add_argument('--condition_file', type=str,
+                        help="Cross-fitted decisions, error rates and score cuts, from openi/condition_errors.py")
+    parser.add_argument('--condition_dropout', type=float, default=0.3,
+                        help="Share of training images whose conditions are withheld")
+    parser.add_argument('--seed', type=int, default=42, help="Seed of the training and of the condition errors")
     args = parser.parse_args()
+    if args.conditions != "none" and not args.condition_file:
+        parser.error("--conditions needs --condition_file: without the score cuts the model cannot list findings later")
     if args.resume and not args.backup_dir:
         parser.error("--resume needs --backup_dir")
     if args.time_steps == 1 or args.time_steps < 0:
@@ -197,7 +208,7 @@ def train():
     LEARNING_RATE = args.learning_rate
     IMAGE_ROOT = args.image_root
     CSV_PATH = args.csv_path
-    MODEL_ID = "microsoft/BioGPT-Large"
+    MODEL_ID = args.model_id
     VISION_MODEL_ID = "google/siglip-base-patch16-224"
     
     # Device Configuration
@@ -220,6 +231,15 @@ def train():
     tokenizer.pad_token = tokenizer.eos_token
     tokenizer.pad_token_id = tokenizer.eos_token_id
     
+    # Conditions: findings told to the decoder while training
+    conditions = condition_config = None
+    if args.conditions != "none":
+        fitted = load_cross_fitted(args.condition_file)
+        conditions = ConditionInput(args.conditions, fitted["names"], fitted["rates"], fitted["decisions"],
+                                    args.condition_dropout, args.seed)
+        condition_config = {"mode": args.conditions, "names": fitted["names"], "thresholds": fitted["thresholds"],
+                            "dropout": args.condition_dropout, "seed": args.seed}
+    
     # Initialize Training Dataset
     print("Initializing Training Dataset...")
     train_dataset = CheXpertPlusDataset(
@@ -228,7 +248,8 @@ def train():
         tokenizer=tokenizer,
         split='train',
         mock_images=False,
-        labels_path="chexbert_labels/report_fixed.json"
+        labels_path="chexbert_labels/report_fixed.json",
+        conditions=conditions
     )
     
     # Initialize Validation Dataset
@@ -242,6 +263,9 @@ def train():
         labels_path="chexbert_labels/report_fixed.json"
     )
     
+    if conditions and conditions.names != train_dataset.label_cols:
+        raise ValueError(f"{args.condition_file} lists other findings than the label file")
+    
     # Limit dataset for testing
     train_labels = train_dataset.df[train_dataset.label_cols]
     if args.limit:
@@ -254,6 +278,8 @@ def train():
     # Initialize Model
     print("Initializing Model...")
     model = RadiologyVLM(model_id=MODEL_ID, vision_model_id=VISION_MODEL_ID)
+    model.condition_config = condition_config
+    print("Trained weights per part:", model.trainable_counts())
     # From the images that are trained on only, never from validation
     model.pos_weight = compute_pos_weight(train_labels)
     print("Positive weights:", dict(zip(train_labels.columns, model.pos_weight.tolist())))
@@ -310,6 +336,7 @@ def train():
         save_safetensors=False,
         bf16=is_tpu or has_cuda,  # Mixed precision for speed
         fp16=False,
+        seed=args.seed,
         # Evaluation/Checkpointing
         # NOTE: Disabled Trainer's eval (causes DynamicCache error). Using manual eval instead.
         eval_strategy="no",
@@ -342,12 +369,15 @@ def train():
               f"{updates} updates take about {seconds * updates / 3600:.1f} hours, "
               "plus validation and writing the reports.")
         return
+    os.makedirs(args.output_dir, exist_ok=True)
+    model.save_condition_config(args.output_dir)  # raw checkpoints below it read this
     tracker = ValidationTracker(model, val_dataset, collate_fn, BATCH_SIZE, args.output_dir)
     trainer.add_callback(tracker)
     resume_from = None
     if args.backup_dir:
         settings = {name: getattr(args, name) for name in
-                    ("epochs", "batch_size", "limit", "learning_rate", "classifier_learning_rate")}
+                    ("epochs", "batch_size", "limit", "learning_rate", "classifier_learning_rate",
+                     "model_id", "conditions", "condition_dropout", "seed")}
         settings["train_images"] = len(train_dataset)
         backup = BackupCallback(model, tracker, args.backup_dir, settings)
         trainer.add_callback(backup)
@@ -423,20 +453,16 @@ def train():
             
             # Generation
             # Use a fixed prompt for evaluation
-            prompt = "Generate Findings:"
-            prompt_inputs = tokenizer(prompt, return_tensors="pt").to(model.llm.device)
-            
-            generated_ids = model.generate(
-                pixel_values, 
-                input_ids=prompt_inputs.input_ids,
+            # The baseline gets the prompt only, a model with conditions also its own predicted findings
+            generated_text = model.write_report(
+                pixel_values,
                 max_new_tokens=100,
                 # Deterministic generation settings
                 do_sample=False,
                 num_beams=1,
                 no_repeat_ngram_size=3,
                 repetition_penalty=1.2
-            )
-            generated_text = tokenizer.decode(generated_ids[0], skip_special_tokens=True)
+            )[0]
             
             # Ground Truth Text
             true_text = batch['report_text'][0]

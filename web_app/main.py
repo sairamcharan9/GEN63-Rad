@@ -239,19 +239,15 @@ async def predict(file: UploadFile = File(...)):
         
         # Text Generation
         prompt = "Generate Findings:"
-        prompt_inputs = tokenizer(prompt, return_tensors="pt").to(DEVICE)
-        
-        with torch.no_grad():
-            generated_ids = model.generate(
-                pixel_values=pixel_values,
-                input_ids=prompt_inputs.input_ids,
-                max_new_tokens=150,
-                do_sample=False,
-                num_beams=3,
-                no_repeat_ngram_size=3
-            )
-        
-        generated_text = tokenizer.decode(generated_ids[0], skip_special_tokens=True)
+        # A model trained with conditions also gets the findings it predicts itself
+        generated_text = model.write_report(
+            pixel_values,
+            prompt,
+            max_new_tokens=150,
+            do_sample=False,
+            num_beams=3,
+            no_repeat_ngram_size=3
+        )[0]
         if generated_text.startswith(prompt):
             generated_text = generated_text[len(prompt):].strip()
         generated_text = clean_generated_text(generated_text)

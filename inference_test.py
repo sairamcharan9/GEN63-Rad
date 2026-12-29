@@ -80,18 +80,14 @@ def run_evaluation(model_path=OUTPUT_DIR):
             # --- Text Generation (Qualitative Check) ---
             if samples_printed < num_samples_to_print:
                 # Generate for the first image in the batch
-                prompt = "Generate Findings:"
-                prompt_inputs = tokenizer(prompt, return_tensors="pt").to(device)
-                
-                generated_ids = model.generate(
+                # A model trained with conditions also gets the findings it predicts itself
+                generated_text = model.write_report(
                     pixel_values[0].unsqueeze(0),
-                    input_ids=prompt_inputs.input_ids,
                     max_new_tokens=80,
                     do_sample=False,
                     num_beams=1,
                     no_repeat_ngram_size=3
-                )
-                generated_text = tokenizer.decode(generated_ids[0], skip_special_tokens=True)
+                )[0]
                 
                 print(f"\n--- Sample Report {samples_printed + 1} ---")
                 print(f"Image: {batch['image_paths'][0]}")

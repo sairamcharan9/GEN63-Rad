@@ -9,6 +9,8 @@ import radgraph
 from radgraph import utils
 from transformers import AutoImageProcessor
 
+from conditions import prompt_ids
+
 VISION_MODEL_ID = "google/siglip-base-patch16-224"
 
 def compute_pos_weight(labels):
@@ -36,7 +38,7 @@ def check_patient_overlap(df, path_col):
 
 
 class CheXpertPlusDataset(Dataset):
-    def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image", image_processor=None):
+    def __init__(self, csv_path, image_root, tokenizer, transform=None, max_length=512, split='train', mock_images=False, labels_path=None, path_col="path_to_image", image_processor=None, conditions=None):
         self.image_root = image_root
         self.transform = transform
         self.tokenizer = tokenizer
@@ -47,6 +49,8 @@ class CheXpertPlusDataset(Dataset):
         self.mock_images = mock_images
         self.labels_path = labels_path
         self.path_col = path_col
+        # A conditions.ConditionInput, or None for the baseline without a condition text
+        self.conditions = conditions
 
         # Without labels the score layer would silently stay untrained, so stop at once.
         if labels_path and not os.path.exists(labels_path):
@@ -250,13 +254,16 @@ class CheXpertPlusDataset(Dataset):
 
         # Tokenize and add an end token, so the model learns where a report stops. A report that
         # is too long is cut and gets no end token, because it does not end there.
-        token_ids = self.tokenizer(full_report).input_ids + [self.tokenizer.eos_token_id]
+        condition = self.conditions.text(row[self.path_col], row[self.label_cols]) if self.conditions else None
+        token_ids, num_condition = prompt_ids(self.tokenizer, full_report, condition)
+        token_ids = token_ids + [self.tokenizer.eos_token_id]
         token_ids = token_ids[:self.max_length]
         num_padding = self.max_length - len(token_ids)
         input_ids = torch.tensor(token_ids + [self.tokenizer.pad_token_id] * num_padding)
         attention_mask = torch.tensor([1] * len(token_ids) + [0] * num_padding)
         # Mask by position: the padding token can be the end token.
         text_labels = input_ids.masked_fill(attention_mask == 0, -100)
+        text_labels[:num_condition] = -100  # given to the decoder, not learned by it
         
         # Labels
         class_labels = torch.tensor(row[self.label_cols].values.astype(float), dtype=torch.float)
