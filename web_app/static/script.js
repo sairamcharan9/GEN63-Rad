@@ -34,6 +34,7 @@ evalBtn.addEventListener('click', async () => {
         // Load model if needed first
         if (selectedModel !== loadedModel) {
             evalResults.innerHTML = `<p class="placeholder">⏳ Loading ${selectedModel}...</p>`;
+            loadedModel = null; // the server drops the old model before it loads the new one
             const loadResponse = await fetch(`/load-model/${encodeURIComponent(selectedModel)}`, { method: 'POST' });
             if (!loadResponse.ok) throw new Error('Failed to load model');
             loadedModel = selectedModel;
@@ -283,6 +284,7 @@ analyzeBtn.addEventListener('click', async () => {
             reportContent.innerHTML = '<p class="placeholder">Loading model from GCS...</p>';
             classificationsList.innerHTML = '<p class="placeholder">Please wait...</p>';
 
+            loadedModel = null; // the server drops the old model before it loads the new one
             const loadResponse = await fetch(`/load-model/${encodeURIComponent(selectedModel)}`, { method: 'POST' });
             if (!loadResponse.ok) throw new Error('Failed to load model');
 
